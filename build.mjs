@@ -6,7 +6,7 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const source = fs.readFileSync(path.join(ROOT, 'content.md'), 'utf8').replace(/\r\n/g, '\n').trim();
 const lines = source.split('\n');
 
-const siteTitle = '大肥鱼的 Wiki';
+const siteTitle = 'why的wiki';
 let pageTitle = 'MAGI-2 Preview 实践笔记';
 let intro = '';
 const sections = [];
