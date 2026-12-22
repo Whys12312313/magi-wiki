@@ -4,115 +4,417 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MAGI-2 Preview 昇腾部署、功能验证与 Profile 分析 · why的wiki</title>
-<meta name="description" content="MAGI-2 Preview 在蓝区昇腾服务器上的部署、功能验证与性能 Profile 分析笔记。">
-<meta name="theme-color" content="#112946">
+<meta name="description" content="Why 的推理工程实践笔记：MAGI-2 Preview 在蓝区昇腾服务器上的部署、功能验证与性能 Profile 分析。">
+<meta name="author" content="Why">
+<meta name="theme-color" content="#12283a">
 <meta property="og:title" content="MAGI-2 Preview 昇腾部署、功能验证与 Profile 分析 · why的wiki">
-<meta property="og:description" content="114B 参数 MAGI-2 Preview 在 8×Ascend 950DT 上的部署验证与性能热点分析。">
+<meta property="og:description" content="114B 参数 MAGI-2 Preview 在 8×Ascend 950DT 上的部署验证与性能热点分析，Why 的实测笔记。">
 <meta property="og:type" content="article">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop stop-color='%232563eb'/%3E%3Cstop offset='1' stop-color='%230f766e'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='17' fill='url(%23g)'/%3E%3Cpath d='M15 32c5-6 11-9 17-9s12 3 17 9c-5 6-11 9-17 9s-12-3-17-9Zm9-11-4-5m20 5 4-5' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='27' cy='31' r='2.2' fill='white'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='17' fill='%2312283a'/%3E%3Cpath d='M12 19l8 27 12-25 12 25 8-27' fill='none' stroke='%23ffd166' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='51' cy='14' r='4' fill='%23ef6a2e'/%3E%3C/svg%3E">
 <style>
 :root{
-  --ink:#17263c; --ink-soft:#3d5068; --muted:#6c7f95; --line:#e1e9f1;
-  --bg:#f4f7fb; --card:#ffffff; --blue:#2563eb; --blue-deep:#1d4ed8; --blue-soft:#eaf1ff;
-  --teal:#0d9488; --teal-soft:#e8f7f4; --amber:#b45309; --code:#0b5864;
-  --shadow:0 18px 48px rgba(32, 58, 92, .09);
+  --ink:#152633; --ink-soft:#334957; --muted:#6d7c85; --line:#ded5c2; --line-soft:#ece4d2;
+  --paper:#f4efe3; --paper-2:#fffcf4; --blue:#1d4ed8; --blue-ink:#16418f; --blue-soft:#e8f0ff;
+  --orange:#ef6a2e; --orange-dark:#ba4c17; --orange-soft:#fff0e3; --yellow:#ffd166;
+  --teal:#0f766e; --teal-soft:#e8f5f2; --green:#167a54; --plum:#6d4fc7;
+  --shadow:0 20px 54px rgba(55,42,20,.09); --mono:"Cascadia Code","JetBrains Mono",Consolas,"Microsoft YaHei",monospace;
+  --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",Georgia,serif;
+  --sans:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;
 }
 *{box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:86px}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;font-size:16px;line-height:1.85;-webkit-font-smoothing:antialiased}
+html{scroll-behavior:smooth;scroll-padding-top:88px}
+body{margin:0;color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.85;-webkit-font-smoothing:antialiased;background-color:var(--paper);background-image:radial-gradient(rgba(21,38,51,.105) .8px,transparent .9px);background-size:22px 22px}
+::selection{background:#ffd166;color:#152633}
 a{color:var(--blue);text-decoration:none}
 a:hover{text-decoration:underline}
 button{font:inherit}
-.skip{position:absolute;left:-9999px;top:0;background:#fff;padding:8px 14px;z-index:99}
+.skip{position:absolute;left:-9999px;top:0;background:var(--paper-2);padding:8px 14px;z-index:99}
 .skip:focus{left:12px;top:12px}
-#readingProgress{position:fixed;top:0;left:0;height:3px;width:0;background:linear-gradient(90deg,#2563eb,#2dd4bf);z-index:60;transition:width .08s linear}
-.topbar{position:sticky;top:0;z-index:50;height:64px;background:rgba(255,255,255,.88);backdrop-filter:blur(14px);border-bottom:1px solid rgba(217,228,239,.9);display:flex;align-items:center;justify-content:space-between;padding:0 26px;gap:18px}
-.brand{display:flex;align-items:center;gap:11px;color:#12233c;font-weight:800;letter-spacing:.01em;font-size:17px;white-space:nowrap}
+#readingProgress{position:fixed;top:0;left:0;height:3px;width:0;background:linear-gradient(90deg,var(--orange),var(--yellow));z-index:100;transition:width .08s linear}
+
+/* top bar */
+.topbar{position:sticky;top:0;z-index:60;height:68px;background:rgba(250,247,239,.92);backdrop-filter:blur(14px);border-bottom:1px solid rgba(21,38,51,.12);display:flex;align-items:center;justify-content:space-between;padding:0 30px;gap:18px}
+.brand{display:flex;align-items:center;gap:11px;color:var(--ink);font-size:19px;font-weight:800;letter-spacing:-.005em;white-space:nowrap}
 .brand:hover{text-decoration:none}
-.brand-mark{width:34px;height:34px;border-radius:11px;background:linear-gradient(135deg,#2563eb,#0f766e);display:inline-flex;align-items:center;justify-content:center;box-shadow:0 5px 14px rgba(37,99,235,.28)}
-.brand-mark svg{width:20px;height:20px}
-.brand .slash{color:#a3b3c5;font-weight:400;margin:0 2px}
-.brand .sub{font-weight:500;color:var(--muted);font-size:13.5px}
+.brand-mark{position:relative;width:36px;height:36px;border-radius:11px 11px 11px 4px;background:var(--ink);color:#fff7e6;font-family:Georgia,"Times New Roman",serif;font-style:italic;font-weight:800;font-size:25px;line-height:33px;text-align:center;box-shadow:3px 3px 0 var(--orange);transform:rotate(-2deg)}
+.brand-mark i{position:absolute;right:5px;top:5px;width:5px;height:5px;border-radius:50%;background:var(--yellow);display:block}
+.brand-name{font-family:Georgia,"Times New Roman","Microsoft YaHei",serif;font-weight:800;letter-spacing:.005em}
+.brand-name b{font-style:italic;font-weight:800;font-family:Georgia,"Times New Roman",serif;color:var(--ink);margin-right:1px}
+.brand-divider{color:#b9ad96;font-weight:400;margin:0 1px}
+.brand-sub{font-weight:500;color:var(--muted);font-size:13.5px;letter-spacing:.01em}
 .top-actions{display:flex;align-items:center;gap:10px}
-.tag-public{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:#0f6b5f;background:var(--teal-soft);border:1px solid #c3ebe4;border-radius:999px;padding:4px 11px;white-space:nowrap}
-.tag-public i{width:7px;height:7px;border-radius:50%;background:#10b981;display:inline-block;box-shadow:0 0 0 3px rgba(16,185,129,.15)}
-.search-btn{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:#f8fafd;color:var(--ink-soft);border-radius:10px;padding:7px 12px;font-size:13px;cursor:pointer;transition:.15s}
-.search-btn:hover{border-color:#adc4f7;background:#fff;color:var(--blue-deep)}
+.top-chip{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:700;color:#256050;background:#e9f5ef;border:1px solid #bee0d3;border-radius:999px;padding:4px 11px;white-space:nowrap}
+.top-chip i{width:7px;height:7px;border-radius:50%;background:#20a46b;display:inline-block;box-shadow:0 0 0 3px rgba(32,164,107,.14)}
+.search-btn{display:inline-flex;align-items:center;gap:8px;border:1px solid #d9cdb7;background:#fffaf0;color:var(--ink-soft);border-radius:10px;padding:7px 12px;font-size:13px;cursor:pointer;transition:.15s}
+.search-btn:hover{border-color:#a9bedf;background:#fff;color:var(--blue-ink);box-shadow:0 4px 12px rgba(29,78,216,.08)}
 .search-btn svg{width:16px;height:16px}
-.search-btn kbd{font:12px/1.2 Consolas,monospace;background:#fff;border:1px solid #d7e1ec;border-radius:5px;padding:2px 6px;color:var(--muted)}
-.wrap{max-width:1220px;margin:0 auto;padding:34px 22px 68px}
-.hero{position:relative;overflow:hidden;background:linear-gradient(135deg,#112946 0%,#173a63 55%,#0f5e72 100%);color:#eaf3ff;border-radius:24px;padding:42px 46px 34px;box-shadow:0 22px 50px rgba(18,48,82,.22)}
-.hero::before{content:"";position:absolute;right:-110px;top:-130px;width:460px;height:460px;border-radius:50%;background:radial-gradient(circle,rgba(45,212,191,.32),rgba(45,212,191,0) 68%);pointer-events:none}
-.hero::after{content:"";position:absolute;right:140px;bottom:-190px;width:350px;height:350px;border-radius:50%;background:radial-gradient(circle,rgba(96,165,250,.28),rgba(96,165,250,0) 68%);pointer-events:none}
-.eyebrow{position:relative;z-index:1;display:inline-flex;align-items:center;gap:8px;font-size:12px;letter-spacing:.18em;text-transform:uppercase;font-weight:700;color:#7de3d8;margin-bottom:14px}
-.eyebrow::before{content:"";width:24px;height:1px;background:#5eead4}
-.hero h1{position:relative;z-index:1;margin:0 0 14px;font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;font-weight:700;font-size:clamp(30px,4vw,46px);line-height:1.32;letter-spacing:.01em;max-width:860px}
-.hero .meta{position:relative;z-index:1;display:flex;flex-wrap:wrap;gap:8px 10px;margin-top:18px}
-.hero .meta span{font-size:13px;padding:5px 12px;border:1px solid rgba(255,255,255,.17);background:rgba(255,255,255,.07);border-radius:999px;color:#d7e8fb}
-.metrics{position:relative;z-index:1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px;margin-top:30px}
-.metric{background:rgba(255,255,255,.075);border:1px solid rgba(255,255,255,.14);border-radius:15px;padding:15px 16px 13px}
-.metric b{display:block;font-size:25px;line-height:1.25;letter-spacing:.01em;color:#fff;font-family:"Segoe UI","Microsoft YaHei",sans-serif}
-.metric b small{font-size:13px;font-weight:600;color:#a8d7ff;margin-left:3px}
-.metric span{display:block;color:#b9d0e8;font-size:12.5px;margin-top:4px}
-.layout{display:grid;grid-template-columns:236px minmax(0,1fr);gap:26px;align-items:start;margin-top:28px}
-.sidebar{position:sticky;top:88px;display:flex;flex-direction:column;gap:14px}
-.toc-card,.help-card{background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 26px rgba(31,61,92,.05)}
-.toc-card{padding:17px 12px 13px}
-.toc-title{font-size:11.5px;font-weight:800;letter-spacing:.16em;color:var(--muted);padding:0 10px 9px}
-.toc{display:flex;flex-direction:column;gap:2px}
-.toc a{display:flex;align-items:flex-start;gap:9px;padding:9px 10px;border-radius:9px;color:#344a62;font-size:13.5px;line-height:1.55;transition:.14s;border-left:2px solid transparent}
-.toc a:hover{background:#f0f6fd;text-decoration:none;color:var(--blue-deep)}
-.toc a.active{background:var(--blue-soft);color:#1d4ed8;font-weight:700;border-left-color:#3b82f6}
-.toc-num{font-family:"Cascadia Code",Consolas,monospace;font-size:11px;color:#7b91aa;min-width:18px;padding-top:1px}
-.toc a.active .toc-num{color:#2563eb}
-.help-card{padding:15px 17px;font-size:12.5px;color:var(--muted);line-height:1.8}
-.help-card b{display:block;color:#344a62;font-size:13px;margin-bottom:3px}
-.article{min-width:0;background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow);padding:12px 52px 54px}
-.wiki-section{padding-top:38px;scroll-margin-top:84px}
-.wiki-section + .wiki-section{border-top:1px solid var(--line);margin-top:36px}
-.section-label{display:inline-block;font-size:10.5px;font-weight:800;letter-spacing:.15em;color:#7d90a6;margin-bottom:5px}
-.wiki-section h2{font-family:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;font-size:26px;line-height:1.5;color:#132944;margin:0 0 17px;padding-left:15px;border-left:4px solid #3b82f6;font-weight:700}
-.wiki-section h2 .anchor{display:inline-block;margin-left:8px;font-family:"Segoe UI",sans-serif;font-size:18px;font-weight:400;color:#b3c2d4;opacity:0;transition:.15s}
-.wiki-section h2:hover .anchor{opacity:1;text-decoration:none;color:var(--blue)}
-.wiki-section p{margin:0 0 18px;font-size:16.5px;line-height:2.02;text-align:justify;color:#22364e;letter-spacing:.01em}
+.search-btn kbd{font:12px/1.2 Consolas,monospace;background:#fff;border:1px solid #ddd0b9;border-radius:5px;padding:2px 6px;color:var(--muted)}
+
+/* cover */
+.wrap{max-width:1280px;margin:0 auto;padding:30px 24px 78px}
+.hero{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 318px;gap:46px;align-items:center;overflow:hidden;background-color:#12283a;background-image:linear-gradient(rgba(255,255,255,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.045) 1px,transparent 1px);background-size:34px 34px;color:#fdf7e9;border-radius:30px 30px 30px 8px;padding:48px 52px 52px;box-shadow:0 26px 58px rgba(18,40,58,.23)}
+.hero::before{content:"";position:absolute;left:-90px;bottom:-160px;width:410px;height:410px;border-radius:50%;background:radial-gradient(circle,rgba(239,106,46,.28),rgba(239,106,46,0) 68%);pointer-events:none}
+.hero::after{content:"notes / 01";position:absolute;right:320px;bottom:-15px;font:italic 800 92px/1 Georgia,serif;color:rgba(255,255,255,.035);letter-spacing:-.03em;pointer-events:none;white-space:nowrap}
+.hero-copy{position:relative;z-index:1;min-width:0}
+.hero-kicker{display:inline-flex;align-items:center;gap:10px;font:700 12px/1.4 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--yellow);margin-bottom:19px}
+.hero-kicker::before{content:"";width:28px;height:2px;background:var(--orange);display:inline-block}
+.hero h1{font-family:var(--serif);font-weight:900;font-size:clamp(34px,4.2vw,55px);line-height:1.24;letter-spacing:.004em;margin:0 0 23px;color:#fffaf0;text-wrap:balance}
+.hero h1 .title-model{display:block;color:var(--yellow);font-family:Georgia,"Times New Roman",serif;font-style:italic;letter-spacing:-.02em;margin-bottom:1px}
+.hero h1 .title-rest{display:block}
+.hero-lead{font-size:16.5px;line-height:1.98;color:#c9d7df;max-width:720px;margin:0 0 23px}
+.hero-lead strong{color:#fff7df;font-weight:700}
+.hero-byline{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:17px}
+.hero-avatar{width:44px;height:44px;flex:none;border-radius:50%;display:grid;place-items:center;background:var(--yellow);color:var(--ink);font:italic 800 27px Georgia,serif;box-shadow:0 0 0 2px rgba(255,255,255,.22),3px 3px 0 rgba(0,0,0,.18)}
+.hero-byline b{display:block;color:#fff;font-size:15px;line-height:1.45}
+.hero-byline small{display:block;color:#9eb4c4;font-size:12.5px;line-height:1.5;font-family:var(--mono)}
+.hero-meta{display:flex;flex-wrap:wrap;gap:8px}
+.hero-meta span{font-size:12.5px;line-height:1.6;padding:4px 11px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);border-radius:6px;color:#d7e5ee;font-family:var(--mono)}
+
+.run-note{position:relative;z-index:1;justify-self:end;width:100%;max-width:318px;background:#fffaf0;color:var(--ink);padding:28px 23px 22px;border:1px solid #e7dac1;border-radius:5px 18px 18px 18px;transform:rotate(1.6deg);box-shadow:12px 14px 0 rgba(0,0,0,.19),0 20px 42px rgba(0,0,0,.26)}
+.run-note::before{content:"";position:absolute;top:-13px;left:50%;width:98px;height:25px;margin-left:-49px;background:rgba(255,193,7,.78);box-shadow:0 1px 2px rgba(0,0,0,.09);transform:rotate(-3deg)}
+.run-head{display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:2px dashed #d9ccb2;padding-bottom:11px;margin-bottom:13px;font:800 10.5px var(--mono);letter-spacing:.14em;color:var(--orange-dark)}
+.run-model{font:italic 800 27px/1.15 Georgia,"Times New Roman",serif;color:var(--ink);letter-spacing:-.02em}
+.run-sub{font-size:12px;color:var(--muted);margin-top:3px;margin-bottom:16px}
+.run-rows{display:flex;flex-direction:column;gap:8px;margin-bottom:17px}
+.run-row{display:flex;justify-content:space-between;gap:12px;align-items:baseline;font-size:13px;line-height:1.6}
+.run-row span:first-child{flex:none;color:var(--muted);font-size:12px}
+.run-row span:last-child{text-align:right;font-weight:700;color:var(--ink)}
+.run-stamps{display:flex;flex-wrap:wrap;gap:7px;border-top:1px solid #e9dec9;padding-top:13px}
+.stamp{font:800 10.5px/1.4 var(--mono);letter-spacing:.04em;padding:3px 7px;border:1.5px solid currentColor;border-radius:5px;transform:rotate(-1.5deg)}
+.stamp-ok{color:#167a54;background:#eaf6ef}
+.stamp-step{color:#9a4718;background:#fff0e3}
+.stamp-seed{color:#16418f;background:#eaf1ff;transform:rotate(1.3deg)}
+.stamp-bf{color:#6d4fc7;background:#f0ecfb;transform:rotate(-.8deg)}
+
+/* folded metric cards */
+.metrics{position:relative;z-index:3;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:-27px 28px 0}
+.metric{position:relative;background:var(--paper-2);border:1px solid #e0d6c1;border-radius:16px;padding:17px 18px 16px 21px;box-shadow:0 12px 28px rgba(55,42,20,.10);overflow:hidden;transition:transform .18s ease,box-shadow .18s ease}
+.metric::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--accent)}
+.metric:hover{transform:translateY(-3px);box-shadow:0 18px 32px rgba(55,42,20,.14)}
+.metric-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.metric-label{font:700 10.5px/1.5 var(--mono);letter-spacing:.09em;color:var(--muted);text-transform:uppercase}
+.metric-icon{width:29px;height:29px;border-radius:9px;display:grid;place-items:center;color:var(--accent);background:var(--accent-soft);flex:none}
+.metric-icon svg{width:17px;height:17px}
+.metric-num{font-family:Georgia,"Times New Roman",serif;font-size:34px;font-weight:800;line-height:1.15;letter-spacing:-.025em;color:var(--ink)}
+.metric-num small{font-family:var(--sans);font-size:13px;font-weight:700;color:var(--muted);margin-left:4px;letter-spacing:0}
+.metric-desc{font-size:12.5px;line-height:1.65;color:var(--ink-soft);margin-top:3px}
+.m-blue{--accent:#1d4ed8;--accent-soft:#e8f0ff}
+.m-orange{--accent:#e35d22;--accent-soft:#fff0e3}
+.m-teal{--accent:#0f766e;--accent-soft:#e8f5f2}
+.m-plum{--accent:#6d4fc7;--accent-soft:#f0ecfb}
+
+/* little route map */
+.route{margin-top:28px;padding:21px 24px 20px;background:rgba(255,252,244,.78);border:1px dashed #cbbc9f;border-radius:18px}
+.route-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:17px}
+.route-title{font-family:var(--serif);font-size:20px;font-weight:800;color:var(--ink);letter-spacing:.01em}
+.route-sub{font-size:12px;color:var(--muted)}
+.route-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;position:relative}
+.route-list::before{content:"";position:absolute;top:15px;left:5%;right:5%;border-top:2px dashed #d8c9ac;z-index:0}
+.route-item{position:relative;z-index:1;min-width:0}
+.route-dot{display:inline-flex;align-items:center;justify-content:center;min-width:50px;height:31px;padding:0 9px;background:var(--paper-2);border:2px solid var(--ink);border-radius:999px;font:800 11px var(--mono);letter-spacing:.04em;color:var(--ink);box-shadow:2px 2px 0 rgba(21,38,51,.13);margin-bottom:8px}
+.route-item:nth-child(3) .route-dot{background:#e8f0ff;border-color:#1d4ed8;color:#16418f}
+.route-item:last-child .route-dot{background:var(--orange);border-color:var(--orange);color:#fff;box-shadow:2px 2px 0 rgba(21,38,51,.16)}
+.route-copy b{display:block;font-size:14px;line-height:1.5;color:var(--ink);margin-bottom:1px}
+.route-copy span{display:block;font-size:12px;line-height:1.65;color:var(--muted)}
+
+/* reading layout */
+.layout{display:grid;grid-template-columns:252px minmax(0,1fr);gap:28px;align-items:start;margin-top:30px}
+.sidebar{position:sticky;top:91px;display:flex;flex-direction:column;gap:14px;min-width:0}
+.author-card{position:relative;overflow:hidden;background:var(--ink);color:#f8f1e4;border-radius:18px 18px 18px 5px;padding:19px 18px 16px;box-shadow:0 14px 28px rgba(18,40,58,.18)}
+.author-card::after{content:"why";position:absolute;right:-5px;bottom:-28px;font:italic 800 88px/1 Georgia,serif;color:rgba(255,255,255,.055);pointer-events:none}
+.author-head{position:relative;z-index:1;display:flex;align-items:center;gap:12px}
+.author-avatar{width:48px;height:48px;flex:none;border-radius:50%;display:grid;place-items:center;background:var(--yellow);color:var(--ink);font:italic 800 29px Georgia,serif;box-shadow:0 0 0 3px rgba(255,255,255,.14)}
+.author-name{font:italic 800 25px/1.1 Georgia,"Times New Roman",serif;color:#fffaf0}
+.author-role{font:600 10.5px/1.65 var(--mono);letter-spacing:.06em;color:#a9c0d0;margin-top:2px}
+.author-bio{position:relative;z-index:1;font-size:12.8px;line-height:1.82;color:#cfdae2;margin:14px 0 14px}
+.author-meta{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid rgba(255,255,255,.13);padding-top:11px;font-size:11px;color:#a9c0d0}
+.author-meta b{font:700 11.5px var(--mono);letter-spacing:.05em;color:var(--yellow)}
+
+.toc-card{background:var(--paper-2);border:1px solid #e1d7c3;border-radius:16px;padding:15px 10px 11px;box-shadow:0 8px 24px rgba(55,42,20,.06)}
+.toc-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:0 9px 9px;margin-bottom:7px;border-bottom:1px solid var(--line-soft)}
+.toc-title{font:800 10.5px var(--mono);letter-spacing:.13em;color:var(--orange-dark)}
+.toc-total{font:600 10px var(--mono);letter-spacing:.05em;color:var(--muted)}
+.toc{display:flex;flex-direction:column;gap:1px}
+.toc a{display:flex;align-items:flex-start;gap:8px;padding:7px 9px;border-radius:8px;color:#344a59;font-size:13px;line-height:1.55;transition:.14s;box-shadow:inset 3px 0 0 transparent}
+.toc a:hover{background:#f8f1e2;text-decoration:none;color:var(--orange-dark)}
+.toc a.active{background:#eaf1ff;color:var(--blue-ink);font-weight:700;box-shadow:inset 3px 0 0 var(--blue)}
+.toc-num{font:700 10.5px/1.9 var(--mono);color:#a18f75;min-width:19px}
+.toc a.active .toc-num{color:var(--blue)}
+
+.margin-note{position:relative;background:#fff2ce;border:1px solid #edd58f;border-radius:4px 16px 16px 16px;padding:18px 16px 14px;box-shadow:4px 4px 0 rgba(224,168,42,.16);transform:rotate(-.55deg)}
+.margin-note::before{content:"";position:absolute;top:-10px;left:22px;width:62px;height:19px;background:rgba(239,106,46,.30);transform:rotate(-4deg)}
+.margin-note-label{display:flex;align-items:center;gap:7px;font:800 10.5px var(--mono);letter-spacing:.1em;color:#94530c;margin-bottom:6px}
+.margin-note-label::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--orange)}
+.margin-note p{margin:0 0 8px;font-size:12px;line-height:1.82;color:#5e4921}
+.margin-note p:last-child{margin-bottom:0}
+.margin-note b{color:#7c470b}
+.margin-note kbd{font:11px/1.3 Consolas,monospace;background:rgba(255,255,255,.55);border:1px solid #d9b96a;border-radius:4px;padding:1px 4px;color:#70460e}
+
+/* paper article */
+.article{position:relative;min-width:0;background:var(--paper-2);border:1px solid #e2d8c3;border-radius:4px 24px 24px 24px;box-shadow:var(--shadow);padding:20px 54px 44px}
+.article::before{content:"";position:absolute;left:-1px;top:-1px;width:90px;height:8px;background:var(--orange);border-radius:3px 0 6px 0}
+.summary{position:relative;margin-top:20px;padding:27px 28px 28px;border-radius:4px 18px 18px 18px;border:1px solid #c9ddf5;background:linear-gradient(135deg,#eff6ff 0%,#f8fbf3 100%);box-shadow:6px 6px 0 rgba(29,78,216,.07);scroll-margin-top:88px}
+.summary::before{content:"TL;DR";position:absolute;top:-13px;left:24px;background:var(--blue);color:#fff;font:700 11px var(--mono);letter-spacing:.13em;padding:4px 10px;border-radius:6px;transform:rotate(-1.6deg);box-shadow:2px 2px 0 rgba(21,38,51,.17)}
+.summary-top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:4px}
+.summary-caption{font:700 10.5px var(--mono);letter-spacing:.08em;color:#566f8f}
+.summary-len{font:600 11px var(--mono);color:#7890a7;white-space:nowrap}
+.summary h2{font-family:var(--serif);font-size:29px;line-height:1.5;color:var(--ink);margin:0 0 12px;font-weight:800}
+.summary p{font-size:16.4px;line-height:2.08;text-align:justify;color:#20384c;letter-spacing:.005em;margin:0;overflow-wrap:anywhere}
+.summary p + p{margin-top:14px}
+.summary code{font-family:var(--mono);font-size:.86em;background:#e8f2f1;color:#0b6170;border:1px solid #cbe3df;border-radius:5px;padding:1px 5px;overflow-wrap:anywhere;word-break:break-word}
+.anchor{display:inline-block;margin-left:8px;font-family:var(--sans);font-size:18px;font-weight:400;color:#b9aa91;opacity:0;transition:.15s}
+.summary:hover .anchor,.wiki-section:hover .anchor{opacity:1}
+.anchor:hover{text-decoration:none;color:var(--orange)}
+
+.wiki-section{padding-top:43px;scroll-margin-top:88px}
+.wiki-section + .wiki-section{border-top:1px dashed #d9ceb8;margin-top:39px}
+.chapter-head{display:flex;align-items:flex-start;gap:15px;margin-bottom:17px}
+.chapter-no{flex:none;min-width:59px;padding:7px 8px 5px;text-align:center;font-family:Georgia,"Times New Roman",serif;font-size:34px;font-weight:800;line-height:1.05;color:var(--orange-dark);background:#fff3dc;border:1px solid #efd599;border-radius:11px;box-shadow:2px 2px 0 rgba(239,106,46,.13)}
+.chapter-kicker{font:700 10px/1.5 var(--mono);letter-spacing:.13em;color:var(--muted);margin:2px 0 5px}
+.chapter-head h2{font-family:var(--serif);font-size:28px;line-height:1.42;font-weight:800;letter-spacing:.005em;color:var(--ink);margin:0}
+.wiki-section p{font-size:16.5px;line-height:2.04;letter-spacing:.006em;text-align:justify;color:#263a4a;margin:0 0 18px;overflow-wrap:anywhere}
 .wiki-section p:last-child{margin-bottom:0}
-.wiki-section code{font-family:"Cascadia Code","JetBrains Mono","Consolas","Microsoft YaHei",monospace;font-size:.87em;background:#eef6f8;color:var(--code);border:1px solid #d5e9ed;border-radius:5px;padding:1px 5px;overflow-wrap:anywhere;word-break:break-word}
-.wiki-section.is-summary{position:relative;padding:28px 28px 26px;margin-top:32px;background:linear-gradient(180deg,#f0faf8,#f7fcff);border:1px solid #c7ebe5;border-radius:18px}
-.wiki-section.is-summary + .wiki-section{margin-top:38px}
-.wiki-section.is-summary .section-label{color:#0f8c7f}
-.wiki-section.is-summary h2{border-left-color:#14b8a6;font-size:23px;margin-bottom:13px}
-.wiki-section.is-summary p{font-size:16.7px;line-height:2.06;color:#1b374a;margin-bottom:0}
-.wiki-section.is-summary code{background:#e7f4f2;border-color:#c5e5e1;color:#0c5d61}
-.wiki-footer{margin-top:36px;padding-top:24px;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;color:#8b9caf;font-size:12.5px}
-.wiki-footer a{color:#5f7c9a}
-.to-top{position:fixed;right:24px;bottom:26px;width:42px;height:42px;border-radius:50%;border:1px solid #d8e3ef;background:#fff;color:#4c6580;box-shadow:0 6px 20px rgba(32,58,92,.13);cursor:pointer;opacity:0;visibility:hidden;transition:.2s;z-index:40}
+.wiki-section code,.summary code,.figure code{font-family:var(--mono);font-size:.86em;overflow-wrap:anywhere;word-break:break-word}
+.wiki-section p code{background:#edf5f4;color:#0b6170;border:1px solid #d1e5e1;border-radius:5px;padding:1px 5px}
+
+/* figures */
+.figure{position:relative;margin:28px 0 4px;padding:21px 24px 19px;border:1px solid #ded3bd;border-radius:18px 18px 18px 4px;background:#fbf6ea;box-shadow:4px 4px 0 rgba(21,38,51,.055);break-inside:avoid}
+.figure-head{display:flex;align-items:center;flex-wrap:wrap;gap:9px 10px;margin:0 0 18px}
+.figure-no{display:inline-block;background:var(--ink);color:#fff7e6;font:700 10px var(--mono);letter-spacing:.1em;padding:4px 8px;border-radius:5px;transform:rotate(-1.4deg);white-space:nowrap}
+.figure-title{font-family:var(--serif);font-size:19px;line-height:1.5;font-weight:800;color:var(--ink)}
+.figure-unit{margin-left:auto;font:600 11px var(--mono);color:var(--muted);white-space:nowrap}
+.figure-note{margin-top:17px;padding-top:13px;border-top:1px dashed #d9ceb7;font-size:12.5px;line-height:1.82;color:#6d6250;overflow-wrap:anywhere}
+.figure-note b{color:#39495a}
+
+.steps-chart{display:flex;flex-direction:column;gap:10px}
+.step-row{display:grid;grid-template-columns:88px minmax(0,1fr) 83px;gap:12px;align-items:center}
+.step-label{font:700 12.5px/1.5 var(--mono);color:var(--ink-soft)}
+.step-label small{display:block;font:600 10px/1.45 var(--sans);color:var(--blue-ink);margin-top:-1px}
+.step-track{height:26px;background:#eee5d4;border-radius:7px;overflow:hidden}
+.step-fill{height:100%;border-radius:6px;background:linear-gradient(90deg,#e1a523,#edb94c);box-shadow:inset 0 0 0 1px rgba(152,97,9,.08)}
+.step-row:nth-child(2) .step-fill{background:linear-gradient(90deg,#e27e28,#f1a451)}
+.step-row:nth-child(3) .step-fill{background:linear-gradient(90deg,#df603d,#ed8f66)}
+.step-row.is-baseline .step-fill{background:linear-gradient(90deg,#1d4ed8,#3d73ec)}
+.step-value{font:700 13px var(--mono);color:var(--ink);text-align:right;white-space:nowrap}
+.step-value small{font-size:11px;color:var(--muted);font-weight:500;margin-left:2px}
+.step-row.is-baseline .step-value{color:var(--blue-ink);font-weight:800}
+
+.figure-terminal{background-color:#112535;background-image:linear-gradient(rgba(255,255,255,.032) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.032) 1px,transparent 1px);background-size:24px 24px;color:#eff5f7;border-color:#112535;box-shadow:5px 5px 0 rgba(239,106,46,.26)}
+.figure-terminal .figure-no{background:var(--orange);color:#fff}
+.figure-terminal .figure-title{color:#fff8e8}
+.figure-terminal .figure-unit{color:#90aab9}
+.figure-terminal .figure-note{color:#b8c9d4;border-color:rgba(255,255,255,.16)}
+.figure-terminal .figure-note b{color:var(--yellow)}
+.profile-flow{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px}
+.flow-node{position:relative;min-width:0;min-height:115px;padding:12px 11px 11px;background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.125);border-radius:11px}
+.flow-node:not(:last-child)::after{content:"›";position:absolute;right:-9px;top:42%;z-index:2;width:16px;height:16px;line-height:14px;text-align:center;font:700 18px/14px var(--mono);color:#f3a76d;background:#112535;border-radius:50%}
+.flow-step{font:700 9.5px/1.4 var(--mono);letter-spacing:.08em;color:#7ed9d0;margin-bottom:7px}
+.flow-node code{display:block;font:600 11.5px/1.55 var(--mono);color:var(--yellow);background:none;border:0;border-radius:0;padding:0;white-space:normal;overflow-wrap:anywhere;font-size:11.5px}
+.flow-node b{display:block;font-size:12.5px;line-height:1.55;color:#fff5e3}
+.flow-node small{display:block;font-size:10.5px;line-height:1.65;color:#9eb1c0;margin-top:5px;overflow-wrap:anywhere}
+.storage-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}
+.storage-item{padding:11px 13px;border:1px solid rgba(255,255,255,.11);border-radius:10px;background:rgba(255,255,255,.035)}
+.storage-item span{display:block;font-size:11px;color:#9eb1c0;line-height:1.5}
+.storage-item b{display:block;font:800 21px/1.35 Georgia,serif;letter-spacing:-.01em;color:#f3f8fb}
+.storage-item b small{font:600 11px var(--mono);color:#9eb1c0;letter-spacing:0}
+.storage-item.is-hot{border-color:rgba(255,209,102,.36);background:rgba(255,209,102,.085)}
+.storage-item.is-hot b{color:var(--yellow)}
+
+.hotspot-layout{display:grid;grid-template-columns:186px minmax(0,1fr);gap:24px;align-items:center}
+.donut-wrap{display:flex;align-items:center;justify-content:center}
+.donut{position:relative;width:176px;height:176px;border-radius:50%;flex:none;box-shadow:0 8px 20px rgba(55,42,20,.10)}
+.donut::before{content:"";position:absolute;inset:27px;border-radius:50%;background:#fbf6ea;box-shadow:0 0 0 1px rgba(21,38,51,.04)}
+.donut-center{position:absolute;inset:0;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;line-height:1.2}
+.donut-center b{font:800 23px/1.2 Georgia,serif;letter-spacing:-.025em;color:var(--ink)}
+.donut-center b small{font:700 11px var(--sans);color:var(--muted);margin-left:1px;letter-spacing:0}
+.donut-center span{font-size:11px;color:var(--muted);margin-top:4px;letter-spacing:.02em}
+.legend{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;min-width:0}
+.legend-item{display:grid;grid-template-columns:10px minmax(0,1fr) auto;align-items:center;gap:7px;min-width:0;font-size:12px;line-height:1.55}
+.legend-item i{width:9px;height:9px;border-radius:3px;display:block}
+.legend-name{font-family:var(--mono);font-size:11.5px;color:#314654;overflow-wrap:anywhere;line-height:1.45}
+.legend-val{font:700 11.5px var(--mono);color:var(--ink);white-space:nowrap}
+.hotspot-highlights{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px;margin-top:19px}
+.hotspot-card{border-radius:13px;padding:14px 16px 13px;border:1px solid transparent;min-width:0}
+.hotspot-card.is-orange{background:#fff0e2;border-color:#f6caa9}
+.hotspot-card.is-teal{background:#e9f5f1;border-color:#bfe0d6}
+.hotspot-kicker{display:block;font:700 9px/1.5 var(--mono);letter-spacing:.07em;color:#aa571f;margin-bottom:3px}
+.hotspot-card.is-teal .hotspot-kicker{color:#156b62}
+.hotspot-card b{display:block;font:800 29px/1.2 Georgia,serif;letter-spacing:-.02em;color:#bc4917}
+.hotspot-card.is-teal b{color:#0d7168}
+.hotspot-name{display:block;font-size:12.5px;font-weight:700;line-height:1.6;color:var(--ink);margin-top:1px}
+.hotspot-card small{display:block;font:500 10.5px/1.65 var(--mono);color:#726b5e;margin-top:4px;overflow-wrap:anywhere}
+
+.rank-chart{display:flex;flex-direction:column;gap:9px}
+.rank-row{display:grid;grid-template-columns:68px minmax(0,1fr) 91px;gap:11px;align-items:center}
+.rank-label{display:flex;align-items:center;gap:6px;font:700 12px var(--mono);color:var(--ink-soft);white-space:nowrap}
+.rank-label i{width:8px;height:8px;border-radius:50%;background:var(--bar-color);display:inline-block;flex:none}
+.rank-track{height:23px;border-radius:6px;background:#eee5d4;overflow:hidden}
+.rank-fill{height:100%;border-radius:6px;background:var(--bar-color)}
+.rank-value{font:700 12.5px var(--mono);color:var(--ink);text-align:right;white-space:nowrap}
+.rank-value small{font-size:10.5px;font-weight:500;color:var(--muted)}
+.stat-pills{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.stat-pill{display:inline-flex;align-items:center;gap:5px;background:rgba(255,255,255,.64);border:1px solid #e1d6bf;border-radius:999px;padding:4px 11px;font-size:12px;line-height:1.6;color:var(--muted)}
+.stat-pill b{font-family:var(--mono);font-size:11.5px;color:var(--ink)}
+
+.deliverables{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.deliverable{display:flex;align-items:flex-start;gap:12px;min-width:0;padding:11px 12px;border:1px solid #e4d9c2;border-radius:12px;background:rgba(255,255,255,.55)}
+.deliverable.is-wide{grid-column:1/-1;background:#f2f7ff;border-color:#cbdcf5}
+.file-badge{flex:none;min-width:50px;height:42px;padding:0 6px;display:grid;place-items:center;border-radius:9px;background:var(--file-color);color:#fff;font:800 10px var(--mono);letter-spacing:.03em;box-shadow:2px 2px 0 rgba(21,38,51,.10);transform:rotate(-1.2deg)}
+.deliverable:nth-child(even) .file-badge{transform:rotate(1.2deg)}
+.deliverable div{min-width:0}
+.file-name{display:block;font:700 13px/1.65 var(--mono);color:var(--ink);overflow-wrap:anywhere}
+.deliverable small{display:block;font-size:11.5px;line-height:1.65;color:var(--muted);margin-top:2px}
+
+.scope-banner{display:flex;align-items:flex-start;gap:13px;margin-top:34px;padding:17px 19px;border:1px solid #eac6a9;border-radius:5px 16px 16px 16px;background:#fff4e8;box-shadow:3px 3px 0 rgba(239,106,46,.08)}
+.scope-icon{flex:none;width:27px;height:27px;border-radius:50%;display:grid;place-items:center;background:var(--orange);color:#fff;font:800 17px Georgia,serif;line-height:1;margin-top:2px;transform:rotate(-4deg)}
+.scope-banner b{display:block;font-size:13.5px;color:#7e3f17;margin-bottom:2px}
+.scope-banner p{margin:0;font-size:12.5px;line-height:1.85;color:#6d4c33;text-align:left}
+
+.wiki-footer{margin-top:37px;padding-top:22px;border-top:1px dashed #d8ccb5;display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;color:#8c8271;font-size:12px;line-height:1.8}
+.footer-sign{display:block;font-family:Georgia,var(--serif);font-style:italic;font-size:19px;line-height:1.5;color:var(--ink);margin-bottom:1px}
+.footer-sign b{color:var(--orange-dark);font-weight:800}
+.wiki-footer small{display:block;font-size:11.5px;font-family:var(--mono);color:var(--muted)}
+
+.to-top{position:fixed;right:24px;bottom:26px;width:42px;height:42px;border-radius:50%;border:1px solid #d9cdb8;background:var(--paper-2);color:var(--ink-soft);box-shadow:0 6px 18px rgba(55,42,20,.14);cursor:pointer;opacity:0;visibility:hidden;transition:.2s;z-index:40;font-size:17px}
 .to-top.show{opacity:1;visibility:visible}
-.to-top:hover{color:var(--blue);border-color:#a9c4f5}
-dialog.search-dialog{width:min(680px,calc(100vw - 28px));max-height:min(70vh,620px);border:1px solid #d9e4ef;border-radius:18px;padding:0;background:#fff;color:var(--ink);box-shadow:0 30px 80px rgba(12,32,58,.3);overflow:hidden}
-dialog.search-dialog::backdrop{background:rgba(10,24,44,.48);backdrop-filter:blur(3px)}
-.search-head{display:flex;align-items:center;gap:10px;padding:15px 18px;border-bottom:1px solid var(--line)}
-.search-head svg{width:19px;height:19px;color:#7d90a6;flex:none}
+.to-top:hover{color:var(--orange-dark);border-color:var(--orange);transform:translateY(-2px)}
+
+dialog.search-dialog{width:min(680px,calc(100vw - 28px));max-height:min(70vh,640px);border:1px solid #d9ccb5;border-radius:18px;padding:0;background:var(--paper-2);color:var(--ink);box-shadow:0 30px 80px rgba(12,25,38,.36);overflow:hidden}
+dialog.search-dialog::backdrop{background:rgba(10,24,38,.56);backdrop-filter:blur(3px)}
+.search-head{display:flex;align-items:center;gap:10px;padding:15px 18px;border-bottom:1px solid var(--line-soft)}
+.search-head svg{width:19px;height:19px;color:#8d7d67;flex:none}
 #searchInput{flex:1;border:0;outline:0;font:inherit;font-size:16px;color:var(--ink);background:transparent;padding:2px 0}
-#searchInput::placeholder{color:#9aabbf}
-.close-search{border:1px solid var(--line);background:#f8fafc;color:var(--muted);border-radius:7px;padding:3px 8px;font-size:12px;cursor:pointer}
-.search-hint{padding:10px 18px 0;font-size:12px;color:#92a2b4}
+#searchInput::placeholder{color:#a19581}
+.close-search{border:1px solid #ddd0b9;background:#fff8eb;color:var(--muted);border-radius:7px;padding:3px 8px;font-size:12px;cursor:pointer}
+.close-search:hover{border-color:#efb17d;color:var(--orange-dark)}
+.search-hint{padding:10px 18px 0;font-size:12px;color:#978c7a}
 .search-results{padding:9px 10px 12px;overflow:auto;max-height:calc(70vh - 118px)}
 .search-result{display:block;width:100%;text-align:left;border:0;background:transparent;border-radius:10px;padding:11px 12px;cursor:pointer;color:inherit}
-.search-result:hover,.search-result:focus{background:#f1f7fd;outline:none}
-.search-result b{display:block;font-size:14px;color:#19375a;margin-bottom:2px}
-.search-result span{display:block;font-size:12.5px;color:var(--muted);line-height:1.65;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.search-result:hover,.search-result:focus{background:#fff1d3;outline:none}
+.search-result b{display:block;font-size:14px;color:#173951;margin-bottom:2px}
+.search-count{display:inline;font-weight:500;color:#8c7e68;font-size:12px;margin-left:2px}
+.search-snippet{display:-webkit-box;font-size:12.5px;color:#6d7c85;line-height:1.65;overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .search-empty{padding:22px 14px 26px;text-align:center;color:var(--muted);font-size:14px}
-mark{background:#fff1a8;color:inherit;border-radius:2px;padding:0 1px}
-@keyframes flash{0%{background:#fff7d6}100%{background:transparent}}
+mark{background:#ffe27a;color:inherit;border-radius:2px;padding:0 1px}
+@keyframes flash{0%{background-color:#fff0b8}100%{background-color:transparent}}
 .wiki-section.flash{animation:flash 1.8s ease}
-@media(max-width:960px){
-  .topbar{padding:0 15px}.brand .sub,.brand .slash{display:none}.tag-public{display:none}.search-btn kbd{display:none}
-  .wrap{padding:20px 13px 50px}.hero{padding:30px 24px 24px;border-radius:19px}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .layout{grid-template-columns:1fr;margin-top:18px}.sidebar{position:static}.toc-card{padding:13px 9px}.toc{flex-direction:row;flex-wrap:wrap;gap:4px}.toc a{font-size:12.5px;padding:6px 9px;border-left:0;border-bottom:2px solid transparent}.toc a.active{border-left:0;border-bottom-color:#3b82f6}.toc-num{display:none}.help-card{display:none}
-  .article{padding:6px 22px 38px;border-radius:18px}.wiki-section{padding-top:30px}.wiki-section h2{font-size:22px}.wiki-section p,.wiki-section.is-summary p{font-size:16px;line-height:1.95;text-align:left}.wiki-section.is-summary{padding:21px 18px 19px;margin-top:22px}
+
+@media(max-width:1120px){
+  .hero{grid-template-columns:minmax(0,1fr) 288px;gap:32px;padding:42px 38px 47px}
+  .metrics{margin-left:16px;margin-right:16px}
+  .article{padding-left:40px;padding-right:40px}
+  .hotspot-layout{grid-template-columns:165px minmax(0,1fr);gap:18px}
+  .donut{width:160px;height:160px}
+  .donut::before{inset:25px}
 }
-@media(max-width:520px){.hero h1{font-size:28px}.metric b{font-size:21px}.top-actions{gap:6px}.search-btn span{display:none}.search-btn{padding:8px 10px}}
-@media print{.topbar,.sidebar,.to-top,.search-dialog,#readingProgress{display:none!important}.wrap{max-width:none;padding:0}.hero{border-radius:0;box-shadow:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}.layout{display:block}.article{border:0;box-shadow:none;padding:0;margin-top:20px}.wiki-section{break-inside:avoid}.wiki-section.is-summary{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+@media(max-width:960px){
+  .hero{grid-template-columns:1fr;gap:32px;padding:38px 32px 44px}
+  .hero h1{font-size:clamp(34px,5.8vw,50px)}
+  .run-note{justify-self:start;max-width:360px;transform:rotate(.9deg)}
+  .metrics{grid-template-columns:repeat(2,minmax(0,1fr));margin:-25px 16px 0}
+  .route-list{grid-template-columns:repeat(5,minmax(0,1fr));gap:9px}
+  .layout{grid-template-columns:1fr;margin-top:24px}
+  .sidebar{position:static;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+  .author-card{grid-column:1;grid-row:1}
+  .margin-note{grid-column:2;grid-row:1;transform:rotate(.4deg);margin-top:9px}
+  .toc-card{grid-column:1/-1;grid-row:2;padding-bottom:12px}
+  .toc{flex-direction:row;flex-wrap:wrap;gap:3px}
+  .toc a{padding:6px 9px;font-size:12.5px;box-shadow:none}
+  .toc a.active{box-shadow:inset 0 -2px 0 var(--blue)}
+  .toc-num{display:none}
+  .article{padding-left:30px;padding-right:30px}
+  .profile-flow{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .flow-node{min-height:108px}
+  .flow-node:not(:last-child)::after{display:none}
+  .top-chip{display:none}
+}
+@media(max-width:760px){
+  .topbar{height:62px;padding:0 16px}
+  .brand-sub,.brand-divider{display:none}
+  .search-btn kbd{display:none}
+  .wrap{padding:18px 13px 56px}
+  .hero{padding:32px 25px 36px;border-radius:23px 23px 23px 7px}
+  .hero::after{display:none}
+  .hero-lead{font-size:15.5px}
+  .run-note{max-width:340px}
+  .metrics{margin:-20px 8px 0;gap:10px}
+  .metric{padding:14px 13px 13px 18px}
+  .metric-num{font-size:29px}
+  .metric-label{font-size:9.5px}
+  .metric-desc{font-size:12px}
+  .route{margin-top:20px;padding:18px 17px}
+  .route-list{grid-template-columns:1fr;gap:13px}
+  .route-list::before{display:none}
+  .route-item{display:flex;align-items:flex-start;gap:11px}
+  .route-dot{margin-bottom:0;min-width:46px;height:29px;flex:none}
+  .route-copy{padding-top:1px}
+  .sidebar{grid-template-columns:1fr}
+  .author-card,.margin-note,.toc-card{grid-column:auto;grid-row:auto}
+  .margin-note{transform:none;margin-top:10px}
+  .toc-card{margin-top:0}
+  .article{padding:17px 21px 34px;border-radius:4px 18px 18px 18px}
+  .summary{padding:25px 19px 22px;margin-top:17px}
+  .summary h2{font-size:25px}
+  .summary p{font-size:15.7px;line-height:2;text-align:left}
+  .wiki-section{padding-top:33px}
+  .wiki-section + .wiki-section{margin-top:30px}
+  .chapter-head{gap:11px}
+  .chapter-no{min-width:49px;font-size:28px;padding:6px 6px 5px;border-radius:9px}
+  .chapter-head h2{font-size:24px}
+  .chapter-kicker{font-size:9px}
+  .wiki-section p{font-size:15.8px;line-height:1.98;text-align:left}
+  .figure{margin-top:23px;padding:18px 16px 16px;border-radius:15px 15px 15px 4px}
+  .figure-title{font-size:17.5px}
+  .figure-unit{margin-left:0;flex-basis:100%}
+  .step-row{grid-template-columns:72px minmax(0,1fr) 76px;gap:8px}
+  .rank-row{grid-template-columns:61px minmax(0,1fr) 82px;gap:8px}
+  .profile-flow{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .hotspot-layout{grid-template-columns:1fr;gap:18px}
+  .legend{gap:8px 12px}
+  .hotspot-highlights{grid-template-columns:1fr}
+  .deliverables{grid-template-columns:1fr}
+  .deliverable.is-wide{grid-column:auto}
+  .scope-banner{padding:15px 15px;margin-top:27px}
+  .to-top{right:14px;bottom:17px;width:38px;height:38px}
+}
+@media(max-width:470px){
+  .hero{padding:29px 20px 32px}
+  .hero h1{font-size:31px}
+  .hero-kicker{font-size:10.5px;letter-spacing:.11em}
+  .hero-byline small{font-size:11px}
+  .run-note{transform:none;padding-left:19px;padding-right:19px}
+  .metrics{gap:9px}
+  .metric{padding:13px 11px 12px 16px}
+  .metric-num{font-size:25px}
+  .metric-num small{font-size:11.5px;margin-left:2px}
+  .metric-icon{display:none}
+  .metric-desc{font-size:11.5px;line-height:1.6}
+  .article{padding-left:16px;padding-right:16px}
+  .summary{padding-left:16px;padding-right:16px}
+  .summary-caption{font-size:9.5px}
+  .summary-len{font-size:10px}
+  .legend{grid-template-columns:1fr}
+  .storage-strip{grid-template-columns:1fr}
+  .storage-item{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+  .figure{padding-left:13px;padding-right:13px}
+  .step-row{grid-template-columns:63px minmax(0,1fr) 68px;gap:7px}
+  .step-value{font-size:12px}
+  .rank-row{grid-template-columns:56px minmax(0,1fr) 74px;gap:7px}
+  .rank-value{font-size:11.5px}
+  .search-btn span{display:none}
+  .topbar{padding:0 13px}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+@media print{
+  .topbar,.sidebar,.to-top,.search-dialog,#readingProgress{display:none!important}
+  body{background:#fff}
+  .wrap{max-width:none;padding:0}
+  .hero{border-radius:0;box-shadow:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  .metrics{margin:14px 0 0}
+  .layout{display:block;margin-top:16px}
+  .article{border:0;box-shadow:none;padding:0;background:#fff}
+  .summary,.figure,.hotspot-card,.deliverable,.scope-banner,.route{break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+}
 </style>
 </head>
 <body>
@@ -120,100 +422,278 @@ mark{background:#fff1a8;color:inherit;border-radius:2px;padding:0 1px}
 <div id="readingProgress"></div>
 <header class="topbar">
   <a class="brand" href="#" aria-label="why的wiki 首页">
-    <span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12c2.2-2.8 5-4.2 7.6-4.2S16.4 9.2 18.6 12c-2.2 2.8-5 4.2-7.6 4.2S5.2 14.8 3 12Z"/><circle cx="9" cy="12" r="1.15" fill="#fff" stroke="none"/><path d="M19.5 5.2 17.8 8"/></svg></span>
-    <span>why的wiki</span><span class="slash">/</span><span class="sub">MAGI-2 实践笔记</span>
+    <span class="brand-mark" aria-hidden="true">w<i></i></span>
+    <span class="brand-name"><b>why</b>的wiki</span><span class="brand-divider">/</span><span class="brand-sub">Why 的实验笔记</span>
   </a>
   <div class="top-actions">
-    <span class="tag-public"><i></i>公开访问</span>
+    <span class="top-chip"><i></i>个人笔记 · 公开分享</span>
     <button class="search-btn" type="button" data-search aria-label="搜索页面"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5" stroke-linecap="round"/></svg><span>搜索</span><kbd>Ctrl K</kbd></button>
   </div>
 </header>
 <div class="wrap">
-  <section class="hero">
-    <div class="eyebrow">Personal Wiki · Inference Engineering</div>
-    <h1>MAGI-2 Preview 昇腾部署、功能验证与 Profile 分析</h1>
-    <div class="meta">
-      <span>2026-12-21 ～ 2026-12-22　·　蓝区昇腾服务器　·　8×Ascend 950DT　·　272p 预览配置</span>
+  <section class="hero" aria-labelledby="page-title">
+    <div class="hero-copy">
+      <div class="hero-kicker">Why's Lab Notebook · Vol. 01</div>
+      <h1 id="page-title"><span class="title-model">MAGI-2 Preview</span><span class="title-rest">昇腾部署、功能验证</span><span class="title-rest">与 Profile 分析</span></h1>
+      <p class="hero-lead">我是 <strong>Why</strong>。这篇笔记记录我在蓝区昇腾服务器上，把约 114B 参数的 MAGI-2 Preview 从权重准备、容器配置一路跑到视频生成和 NPU Profile 的完整过程。配置口径、实测数字和优化判断，都在这里。</p>
+      <div class="hero-byline">
+        <span class="hero-avatar" aria-hidden="true">W</span>
+        <div><b>Why · 推理工程实践笔记</b><small>2026-12-21 ～ 2026-12-22 · 蓝区昇腾服务器</small></div>
+      </div>
+      <div class="hero-meta">
+        <span>蓝区昇腾服务器</span>
+        <span>8×Ascend 950DT</span>
+        <span>272p 预览配置</span>
+      </div>
     </div>
-    <div class="metrics">
-      <div class="metric"><b>114B<small>参数</small></b><span>MagiMoE 每 token 激活约 6B</span></div>
-      <div class="metric"><b>227.68<small>秒</small></b><span>首次 100 步狐狸基线推理耗时</span></div>
-      <div class="metric"><b>212.70<small>秒</small></b><span>带 profiler 单次推理 TIME_TOTAL</span></div>
-      <div class="metric"><b>47.64<small>%</small></b><span>四卡合并向量 / 逐元素 / 转换算子占比</span></div>
+    <aside class="run-note" aria-label="本次运行速记卡">
+      <div class="run-head"><span>RUN CARD</span><span>#MAGI–01</span></div>
+      <div class="run-model">MAGI-2 Preview</div>
+      <div class="run-sub">一次实测的速记卡 · 272p Preview</div>
+      <div class="run-rows">
+        <div class="run-row"><span>规模</span><span>约 114B · 激活约 6B</span></div>
+        <div class="run-row"><span>算力</span><span>8 × Ascend 950DT</span></div>
+        <div class="run-row"><span>采样</span><span>100 步 · seed 42 · BF16</span></div>
+        <div class="run-row"><span>结果</span><span>视频 + 音频 · 10 秒</span></div>
+      </div>
+      <div class="run-stamps"><span class="stamp stamp-ok">HTTP 200</span><span class="stamp stamp-step">100 STEPS</span><span class="stamp stamp-seed">SEED 42</span><span class="stamp stamp-bf">BF16</span></div>
+    </aside>
+  </section>
+
+  <section class="metrics" aria-label="关键实测指标">
+    <div class="metric m-blue">
+      <div class="metric-top"><span class="metric-label">MODEL · 参数规模</span><span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 7.2v9.6L12 21l7.5-4.2V7.2L12 3Z"/><path d="M4.5 7.2 12 11.4l7.5-4.2M12 11.4V21"/></svg></span></div>
+      <div class="metric-num">114B<small>参数</small></div><div class="metric-desc">MagiMoE 每 token 激活约 6B</div>
     </div>
+    <div class="metric m-orange">
+      <div class="metric-top"><span class="metric-label">BASELINE · 狐狸基线</span><span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="7.5"/><path d="M12 9v4.3l2.7 1.6M9.5 2.5h5M12 2.5v3"/></svg></span></div>
+      <div class="metric-num">227.68<small>秒</small></div><div class="metric-desc">首次 100 步推理 · 客户端总耗时</div>
+    </div>
+    <div class="metric m-teal">
+      <div class="metric-top"><span class="metric-label">PROFILE · 采样诊断</span><span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l2.5-6 4.5 12 2.5-6H21"/></svg></span></div>
+      <div class="metric-num">212.70<small>秒</small></div><div class="metric-desc">带 profiler · TIME_TOTAL 仅作诊断</div>
+    </div>
+    <div class="metric m-plum">
+      <div class="metric-top"><span class="metric-label">HOTSPOT · 四卡合并</span><span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 20v-7M10 20V5M16 20v-9M22 20V8"/></svg></span></div>
+      <div class="metric-num">47.64<small>%</small></div><div class="metric-desc">向量 / 逐元素 / 类型转换算子累计占比</div>
+    </div>
+  </section>
+
+  <section class="route" aria-label="实验路线总览">
+    <div class="route-head"><span class="route-title">我的实验路线</span><span class="route-sub">从权重到热点，一条链路跑下来</span></div>
+    <ol class="route-list">
+        <li class="route-item"><span class="route-dot">01</span><div class="route-copy"><b>备好权重</b><span>6 个目录 · 89 文件 · 约 286 GiB</span></div></li>
+        <li class="route-item"><span class="route-dot">02</span><div class="route-copy"><b>打通容器</b><span>vLLM-Omni 稳定镜像 · NPU 张量验证</span></div></li>
+        <li class="route-item"><span class="route-dot">03</span><div class="route-copy"><b>跑通基线</b><span>100 步狐狸 · HTTP 200 · 227.68 s</span></div></li>
+        <li class="route-item"><span class="route-dot">04</span><div class="route-copy"><b>探索参数</b><span>10 / 25 / 50 步 · 提示词 · seed</span></div></li>
+        <li class="route-item"><span class="route-dot">05</span><div class="route-copy"><b>性能 Profile</b><span>采样 4 rank · 算子热点 · 负载</span></div></li>
+    </ol>
   </section>
 
   <div class="layout">
     <aside class="sidebar">
+      <div class="author-card">
+        <div class="author-head"><span class="author-avatar" aria-hidden="true">W</span><div><div class="author-name">Why</div><div class="author-role">INFERENCE ENGINEERING · 实践笔记</div></div></div>
+        <p class="author-bio">记录我在蓝区昇腾服务器上的部署、实测与 Profile，也记下还没验证的部分。</p>
+        <div class="author-meta"><span>FIELD NOTE / 01</span><b>2026.12.22</b></div>
+      </div>
       <nav class="toc-card" aria-label="本页目录">
-        <div class="toc-title">本页目录</div>
+        <div class="toc-head"><span class="toc-title">ON THIS PAGE</span><span class="toc-total">本页目录</span></div>
         <div class="toc">
-        <a href="#sec-1" data-target="sec-1"><span class="toc-num">★</span><span>一段话总结</span></a>
-        <a href="#sec-2" data-target="sec-2"><span class="toc-num">01</span><span>目标与模型</span></a>
-        <a href="#sec-3" data-target="sec-3"><span class="toc-num">02</span><span>权重准备</span></a>
-        <a href="#sec-4" data-target="sec-4"><span class="toc-num">03</span><span>容器环境</span></a>
-        <a href="#sec-5" data-target="sec-5"><span class="toc-num">04</span><span>功能验证（狐狸基线）</span></a>
-        <a href="#sec-6" data-target="sec-6"><span class="toc-num">05</span><span>探索性实验</span></a>
-        <a href="#sec-7" data-target="sec-7"><span class="toc-num">06</span><span>正式 Profile 采集</span></a>
-        <a href="#sec-8" data-target="sec-8"><span class="toc-num">07</span><span>算子热点与四卡负载</span></a>
-        <a href="#sec-9" data-target="sec-9"><span class="toc-num">08</span><span>结论、交付物与边界</span></a>
+          <a href="#sec-1" data-target="sec-1"><span class="toc-num">★</span><span>一段话总结</span></a>
+          <a href="#sec-2" data-target="sec-2"><span class="toc-num">01</span><span>目标与模型</span></a>
+          <a href="#sec-3" data-target="sec-3"><span class="toc-num">02</span><span>权重准备</span></a>
+          <a href="#sec-4" data-target="sec-4"><span class="toc-num">03</span><span>容器环境</span></a>
+          <a href="#sec-5" data-target="sec-5"><span class="toc-num">04</span><span>功能验证（狐狸基线）</span></a>
+          <a href="#sec-6" data-target="sec-6"><span class="toc-num">05</span><span>探索性实验</span></a>
+          <a href="#sec-7" data-target="sec-7"><span class="toc-num">06</span><span>正式 Profile 采集</span></a>
+          <a href="#sec-8" data-target="sec-8"><span class="toc-num">07</span><span>算子热点与四卡负载</span></a>
+          <a href="#sec-9" data-target="sec-9"><span class="toc-num">08</span><span>结论、交付物与边界</span></a>
         </div>
       </nav>
-      <div class="help-card">
-        <b>阅读提示</b>
-        按 <kbd>Ctrl</kbd> + <kbd>K</kbd> 可搜索全页关键词。正文按逻辑分段，完整保留原文信息；顶部为一段话总结。
+      <div class="margin-note">
+        <div class="margin-note-label">读之前，先看口径</div>
+        <p>按 <kbd>Ctrl</kbd>+<kbd>K</kbd> 搜全页关键词。看数字时先分清：<b>227.68 s</b> 是未采集的首次基线，<b>212.70 s</b> 是带 profiler 的诊断值，两者不能直接对比成加速。</p>
       </div>
     </aside>
 
     <main class="article" id="article">
-<section class="wiki-section is-summary" id="sec-1">
-      <div class="section-label">TL;DR</div>
-      <h2>一段话总结<a class="anchor" href="#sec-1" aria-label="本节链接">#</a></h2>
+<section class="summary" id="sec-1" aria-labelledby="sec-1-title">
+      <div class="summary-top"><span class="summary-caption">先看结论 · ONE-PARAGRAPH SUMMARY</span><span class="summary-len">3,234 字符</span></div>
+      <h2 id="sec-1-title">一段话总结<a class="anchor" href="#sec-1" aria-label="本节链接">#</a></h2>
       <p>2026年12月21日至22日，围绕 Sand.ai 开源的约114B参数音视频生成模型 MAGI-2 Preview，在蓝区昇腾服务器（aarch64 鲲鹏平台，8张 Ascend 950DT NPU，每卡可见 HBM 约96 GiB，主机内存约1.5 TiB）上完成了从部署到性能剖析的链路打通：该模型采用 MagiMoE 超细粒度混合专家结构，每 token 激活约6B参数，本次实际验证的是其272p预览阶段，并非包含独立1080p refiner的完整成片流程；因服务器无 NFS/CIFS 共享盘，已将官方权重下载到本地 <code>/data/magi2-weights</code>，官方仓库为 <code>sand-ai/MAGI-2-preview</code>、固定 revision <code>2dea51b64db47ee5b4402d36fd90829a0c58913b</code>，经 hf-mirror.com 获取 preview、refiner、text_encoder、vae、turbo_vae、stable-audio-open-1.0 六个功能目录，共89个正式文件、约286 GiB（约306.7 GB），已核对文件数与目录大小；Docker 服务启动后，因原 PR 配方的夜间镜像标签已被 Quay 清理，改用源码已含 MAGI-2 NPU 配方的稳定镜像 <code>quay.io/ascend/vllm-omni:v0.34.0-a5</code>（约30.1 GB），并在映射0～3号 davinci、davinci_manager、hisi_hdc 之外补充 <code>/dev/ummu</code>、<code>/dev/uburma</code>（主设备号506的 cgroup 规则）、完整驱动目录和 <code>/usr/local/sbin</code>，解决了初版容器中 npu-smi 的 URMA 报错，同时在容器内补齐 ffmpeg/ffprobe，真实 PyTorch/torch_npu 张量计算验证通过；功能验证按官方 NPU 基线配置进行——英文提示词“A red fox walks through fresh snow while wind moves the pine branches.”，272p、448×256、125帧、12.5 fps、10秒、100步去噪、seed 42、BF16、TP=1、SP=4、<code>--enforce-eager</code>，服务位于 <code>127.0.0.1:8091</code>——首次请求即返回 HTTP 200，客户端总耗时约227.68秒（服务日志约227.33秒），生成 <code>magi2_272p_100steps_seed42.mp4</code>（1,924,916字节），经 ffprobe/ffmpeg 确认是 H.264 448×256、125帧、12.5 fps、10秒并带 AAC 44.1 kHz 双声道，全片可完整解码；探索性参数实验显示同一简单英文提示下10、25、50步分别约耗时41.30、64.68、107.06秒且均返回 HTTP 200，同样50步下详细英文提示约108.05秒、文件由约1.96 MB增至2.23 MB，详细中文提示约108.45秒且成功返回，seed改为123约109.42秒，这些低步数、中文及详细提示均超出官方 NPU 验证范围，且改变步数会改变采样轨迹进而影响构图、视角与动作，另外纯文本“奶龙拍手后伸手握手”测试虽返回 HTTP 200且视频可完整解码，却构图偏近且未做出握手动作，说明技术链路成功不等于语义和动作指令遵循成功，相关奶龙视频、6个调优实验视频及压缩包随后已从服务器删除，仅保留首个狐狸基线视频；应老师要求进行的正式性能 profile 通过 <code>--profiler-config</code> 启用 <code>torch_npu.profiler</code>，在 <code>/start_profile</code> 与 <code>/stop_profile</code> 间对一次相同100步推理采集 CPU/NPU 时间线，请求同样返回 HTTP 200，带 profiler 的 TIME_TOTAL=212.703224秒、下载大小仍为1,924,916字节（该数值仅作诊断，不能与未采集单次耗时直接比较得出加速结论），原始采样约12 GB，经 <code>torch_npu.profiler.profiler.analyse()</code> 对 <code>diffusion_rank0</code>～<code>diffusion_rank3</code> 四个并行进程离线解析得到约30 GB可读结果，每 rank 含 <code>ASCEND_PROFILER_OUTPUT/trace_view.json</code>（约6.8～6.9 GB）、<code>kernel_details.csv</code>、<code>op_statistic.csv</code>、<code>step_trace_time.csv</code>、<code>communication.json</code>，解析结果压缩为 <code>magi2_profile_parsed.tar.gz</code>（8,469,238,398字节，约7.89 GiB，SHA-256 <code>747761ba17c8dbdf017700283cb386ab3d3f556bef338e01a23ab4efca5cbce7</code>，已通过 <code>pigz -t</code> 及 Windows 端 <code>Get-FileHash</code> 核对一致）；对四 rank 的 <code>op_statistic.csv</code> 汇总，设备侧算子累计时间609.967秒（四卡并行与重叠的累计值，不等于212.703秒墙钟时间），合并累计占比最高的是 Mul 17.30%、Cast 11.68%、FusedInferAttentionScore 11.64%、MatMulV3 11.57%、GroupedMatmul 8.92%、ClipByValueV2 8.31%（前六类合计约69.42%），其后为 Add 6.08%、Sigmoid 4.27%、BatchMatMulV3 3.33%、MoeFinalizeRoutingV2 2.95%、MoeInitRoutingV3 2.25%、RmsNorm 1.86%、TopKV2 1.79%、RealDiv 1.39%，其中 Mul、Cast、ClipByValueV2、Add、Sigmoid 等向量/逐元素/类型转换类算子合计约47.64%，矩阵乘、注意力、批量矩阵乘和分组专家矩阵乘等核心计算合计约35.46%，表明除核心矩阵算力外，CAST 类型转换、MUL 逐元素乘法、Clip 裁剪及 MoE 路由存在明显优化空间；四个 rank 的累计算子时间分别为153.258、154.381、153.982、148.346秒，均值约152.492秒，相对均值最大偏差约-2.72%、极差约3.96%，工作量总体均衡，<code>step_trace_time.csv</code> 显示 Computing 约147.163～153.083秒、非重叠通信约12.936～19.233秒（rank0、rank3较高），且 rank0 的 Stage/Free/Preparing 与其他 rank 存在差异，需结合完整时间线进一步判断主 rank 编排、编码、等待或重叠因素；最终产出8页中文报告《MAGI-2_Preview_测试与Profile分析报告.docx》、四Rank汇总表《MAGI-2_Profile_四Rank汇总.csv》和轻量摘要包《MAGI-2_测试结果摘要包.zip》，并与完整压缩包、狐狸基线视频一起保存在桌面，可先交摘要包供老师快速阅读、再按需通过共享盘或移动介质提供完整 profile，完整时间线可用 MindStudio Insight（msInsight）或兼容 Perfetto/Profiler 的工具进一步查看；总体而言，本次 profile 仅覆盖单请求、单 seed 和272p预览配置，未启用输入形状、调用栈、内存快照采集，也未验证540p、I2V、1080p refiner 或多请求并发，因此定位为功能验证与性能热点初探，而非正式精度或性能基准。</p>
     </section>
-<section class="wiki-section " id="sec-2">
-      <div class="section-label">SECTION 01</div>
-      <h2>01 · 目标与模型<a class="anchor" href="#sec-2" aria-label="本节链接">#</a></h2>
+<section class="wiki-section" id="sec-2">
+      <div class="chapter-head">
+        <div class="chapter-no" aria-hidden="true">01</div>
+        <div><div class="chapter-kicker">CHAPTER 01 · GOAL &amp; MODEL</div><h2>目标与模型<a class="anchor" href="#sec-2" aria-label="本节链接">#</a></h2></div>
+      </div>
       <p>2026年12月21日至22日，围绕 MAGI-2 Preview 在蓝区昇腾服务器上的部署、功能验证与性能剖析完成了以下工作：目标是在蓝区服务器（aarch64 鲲鹏平台，8 张 Ascend 950DT NPU，每张可见 HBM 约 96 GiB，主机内存约 1.5 TiB）上跑通 Sand.ai 开源的约114B参数音视频生成模型 MAGI-2 Preview。该模型采用 MagiMoE 超细粒度混合专家结构，每个 token 激活约6B参数，当前实际使用的是其272p预览阶段，而非包含独立1080p refiner的完整成片流程。</p>
+      
     </section>
-<section class="wiki-section " id="sec-3">
-      <div class="section-label">SECTION 02</div>
-      <h2>02 · 权重准备<a class="anchor" href="#sec-3" aria-label="本节链接">#</a></h2>
+<section class="wiki-section" id="sec-3">
+      <div class="chapter-head">
+        <div class="chapter-no" aria-hidden="true">02</div>
+        <div><div class="chapter-kicker">CHAPTER 02 · WEIGHTS</div><h2>权重准备<a class="anchor" href="#sec-3" aria-label="本节链接">#</a></h2></div>
+      </div>
       <p>首先确认服务器未挂载 NFS、CIFS 等共享盘，因此将官方权重下载到本地 /data/magi2-weights；官方仓库为 sand-ai/MAGI-2-preview，固定 revision 为 2dea51b64db47ee5b4402d36fd90829a0c58913b，通过 hf-mirror.com 下载，包含 preview、refiner、text_encoder、vae、turbo_vae、stable-audio-open-1.0 六个功能目录，共89个正式文件，约286 GiB（约306.7 GB），并已核对文件数和目录大小。</p>
+      
     </section>
-<section class="wiki-section " id="sec-4">
-      <div class="section-label">SECTION 03</div>
-      <h2>03 · 容器环境<a class="anchor" href="#sec-4" aria-label="本节链接">#</a></h2>
+<section class="wiki-section" id="sec-4">
+      <div class="chapter-head">
+        <div class="chapter-no" aria-hidden="true">03</div>
+        <div><div class="chapter-kicker">CHAPTER 03 · CONTAINER ENV</div><h2>容器环境<a class="anchor" href="#sec-4" aria-label="本节链接">#</a></h2></div>
+      </div>
       <p>随后启动 Docker 服务；原 PR 配方指定的夜间镜像标签已被 Quay 清理，改用手头有效且源码已包含 MAGI-2 NPU 配方的稳定镜像 quay.io/ascend/vllm-omni:v0.34.0-a5（约30.1 GB）。针对 Ascend 950DT 新驱动，容器除映射 0～3 号 davinci、davinci_manager、hisi_hdc 外，还补充了 /dev/ummu、/dev/uburma（主设备号506的 cgroup 规则）、完整驱动目录和 /usr/local/sbin，解决了初版容器中 npu-smi 的 URMA 报错；镜像内缺少的 ffmpeg、ffprobe 也已在容器内安装，真实 PyTorch/torch_npu 张量计算验证通过。</p>
+      
     </section>
-<section class="wiki-section " id="sec-5">
-      <div class="section-label">SECTION 04</div>
-      <h2>04 · 功能验证（狐狸基线）<a class="anchor" href="#sec-5" aria-label="本节链接">#</a></h2>
+<section class="wiki-section" id="sec-5">
+      <div class="chapter-head">
+        <div class="chapter-no" aria-hidden="true">04</div>
+        <div><div class="chapter-kicker">CHAPTER 04 · FOX BASELINE</div><h2>功能验证（狐狸基线）<a class="anchor" href="#sec-5" aria-label="本节链接">#</a></h2></div>
+      </div>
       <p>功能验证采用官方 NPU 基线配置：英文提示词“A red fox walks through fresh snow while wind moves the pine branches.”，272p、448×256、125帧、12.5 fps、10秒、100步去噪、seed 42、BF16、TP=1、SP=4、--enforce-eager，服务位于 127.0.0.1:8091；第一次请求返回 HTTP 200，客户端总耗时约227.68秒（服务日志约227.33秒），生成 magi2_272p_100steps_seed42.mp4，大小1,924,916字节，经 ffprobe/<code>ffmpeg</code> 验证为 H.264 448×256、125帧、12.5 fps、10秒，AAC 44.1 kHz双声道，文件从头到尾完整解码通过。</p>
+      
     </section>
-<section class="wiki-section " id="sec-6">
-      <div class="section-label">SECTION 05</div>
-      <h2>05 · 探索性实验<a class="anchor" href="#sec-6" aria-label="本节链接">#</a></h2>
+<section class="wiki-section" id="sec-6">
+      <div class="chapter-head">
+        <div class="chapter-no" aria-hidden="true">05</div>
+        <div><div class="chapter-kicker">CHAPTER 05 · EXPERIMENTS</div><h2>探索性实验<a class="anchor" href="#sec-6" aria-label="本节链接">#</a></h2></div>
+      </div>
       <p>之后进行了探索性参数实验：同一简单英文提示下，10、25、50步分别约耗时41.30、64.68、107.06秒，均返回 HTTP 200；同样50步下，详细英文提示约108.05秒、较基础英文的1.96 MB增大到2.23 MB，详细中文提示约108.45秒并成功返回，seed改为123约109.42秒，说明中文和多提示形式可被服务接受，但低步数、中文及详细提示均超出官方 NPU 验证范围。实验中还观察到改变步数不仅影响细节，还会改变采样轨迹，导致构图、视角和动作变化；另做过一次“奶龙拍手后伸手握手”的纯文本探索，虽然 HTTP 200且视频可完整解码，但角色构图偏近、未做出握手动作，说明技术链路成功不等于语义和动作指令遵循成功；奶龙视频、6个调优实验视频及相应压缩包随后已从服务器删除，仅保留第一个狐狸基线视频。</p>
+      <figure class="figure" aria-labelledby="fig-steps-title">
+      <figcaption class="figure-head"><span class="figure-no">FIG. 01</span><span class="figure-title" id="fig-steps-title">步数越多，推理耗时越长</span><span class="figure-unit">耗时 / 秒</span></figcaption>
+      <div class="steps-chart" role="img" aria-label="采样步数与推理耗时条形图：10 步 41.30 秒；25 步 64.68 秒；50 步 107.06 秒；100 步 227.68 秒。">
+        <div class="step-row">
+          <div class="step-label">10 步</div>
+          <div class="step-track"><div class="step-fill" style="width:18.14%"></div></div>
+          <div class="step-value">41.30<small>s</small></div>
+        </div>
+        <div class="step-row">
+          <div class="step-label">25 步</div>
+          <div class="step-track"><div class="step-fill" style="width:28.41%"></div></div>
+          <div class="step-value">64.68<small>s</small></div>
+        </div>
+        <div class="step-row">
+          <div class="step-label">50 步</div>
+          <div class="step-track"><div class="step-fill" style="width:47.02%"></div></div>
+          <div class="step-value">107.06<small>s</small></div>
+        </div>
+        <div class="step-row is-baseline">
+          <div class="step-label">100 步<small>官方基线</small></div>
+          <div class="step-track"><div class="step-fill" style="width:100.00%"></div></div>
+          <div class="step-value">227.68<small>s</small></div>
+        </div>
+      </div>
+      <div class="figure-note"><b>读图：</b>同一简单英文提示下，10、25、50 步为探索性实验，100 步是官方基线首次请求。改变步数会影响耗时，也会改变采样轨迹、构图与动作；低步数不在官方 NPU 验证范围内。</div>
+    </figure>
     </section>
-<section class="wiki-section " id="sec-7">
-      <div class="section-label">SECTION 06</div>
-      <h2>06 · 正式 Profile 采集<a class="anchor" href="#sec-7" aria-label="本节链接">#</a></h2>
+<section class="wiki-section" id="sec-7">
+      <div class="chapter-head">
+        <div class="chapter-no" aria-hidden="true">06</div>
+        <div><div class="chapter-kicker">CHAPTER 06 · PROFILING</div><h2>正式 Profile 采集<a class="anchor" href="#sec-7" aria-label="本节链接">#</a></h2></div>
+      </div>
       <p>应老师要求又完成了一次正式的性能 profile 采集：通过 --profiler-config 启用 torch_npu.profiler，在 /start_profile 与 /stop_profile 之间对一次相同的100步狐狸推理采集 CPU/NPU时间线，采集请求同样返回 HTTP 200，带 profiler 的 TIME_TOTAL=212.703224 秒、下载大小仍为1,924,916字节；该数值仅作诊断，不能与未采集单次耗时直接比较得出加速结论。原始采样数据约12 GB，使用 torch_npu.profiler.profiler.analyse() 对 diffusion_rank0～<code>diffusion_rank3</code> 四个并行进程离线解析，得到约30 GB可读结果，每个 rank 包含 ASCEND_PROFILER_OUTPUT/trace_view.json（约6.8～6.9 GB）、kernel_details.csv、op_statistic.csv、step_trace_time.csv、communication.json。解析结果压缩为 magi2_profile_parsed.tar.gz，大小8,469,238,398字节（约7.89 GiB），SHA-256 为 747761ba17c8dbdf017700283cb386ab3d3f556bef338e01a23ab4efca5cbce7，已通过 pigz -t 并由 Windows 端 Get-FileHash 核对一致。</p>
+      <figure class="figure figure-terminal" aria-labelledby="fig-profile-title">
+      <figcaption class="figure-head"><span class="figure-no">FIG. 02</span><span class="figure-title" id="fig-profile-title">一次 Profile：从采样到归档</span><span class="figure-unit">采集 → 解析 → 归档</span></figcaption>
+      <div class="profile-flow">
+        <div class="flow-node"><div class="flow-step">01 · START</div><code>/start_profile</code><small>开启 NPU / CPU 时间线采集</small></div>
+        <div class="flow-node"><div class="flow-step">02 · RUN</div><b>100 步狐狸推理</b><small>相同配置 · seed 42 · HTTP 200</small></div>
+        <div class="flow-node"><div class="flow-step">03 · STOP</div><code>/stop_profile</code><small>停止采集 · 下载结果</small></div>
+        <div class="flow-node"><div class="flow-step">04 · PARSE</div><code>profiler.analyse()</code><small>离线解析 4 个 rank</small></div>
+        <div class="flow-node"><div class="flow-step">05 · ARCHIVE</div><code>tar.gz</code><small>magi2_profile_parsed.tar.gz</small></div>
+      </div>
+      <div class="storage-strip" role="img" aria-label="Profile 数据体量：原始采样约 12 GB，四个 rank 离线解析后约 30 GB，可读结果压缩包约 7.89 GiB、8,469,238,398 字节。">
+        <div class="storage-item"><span>原始采样</span><b>≈12 <small>GB</small></b></div>
+        <div class="storage-item"><span>4 rank 可读结果</span><b>≈30 <small>GB</small></b></div>
+        <div class="storage-item is-hot"><span>压缩归档</span><b>≈7.89 <small>GiB</small></b></div>
+      </div>
+      <div class="figure-note"><b>TIME_TOTAL = 212.703224 s</b> 是带 profiler 的单次推理值。这个数字只作诊断，不能与未采集的 227.68 s 直接比较得出加速结论；压缩包已通过 pigz -t 与 Windows 端 Get-FileHash 校验。</div>
+    </figure>
     </section>
-<section class="wiki-section " id="sec-8">
-      <div class="section-label">SECTION 07</div>
-      <h2>07 · 算子热点与四卡负载<a class="anchor" href="#sec-8" aria-label="本节链接">#</a></h2>
+<section class="wiki-section" id="sec-8">
+      <div class="chapter-head">
+        <div class="chapter-no" aria-hidden="true">07</div>
+        <div><div class="chapter-kicker">CHAPTER 07 · HOTSPOTS &amp; BALANCE</div><h2>算子热点与四卡负载<a class="anchor" href="#sec-8" aria-label="本节链接">#</a></h2></div>
+      </div>
       <p>对四个 rank 的 op_statistic.csv 汇总后，设备侧算子累计时间为609.967秒（四卡并行及重叠累计，不等于212.703秒墙钟时间）；四卡合并累计耗时占比最高的是 Mul 17.30%、Cast 11.68%、FusedInferAttentionScore 11.64%、MatMulV3 11.57%、GroupedMatmul 8.92%、ClipByValueV2 8.31%，前六类合计约69.42%，其后为 Add 6.08%、Sigmoid 4.27%、BatchMatMulV3 3.33%、MoeFinalizeRoutingV2 2.95%、MoeInitRoutingV3 2.25%、RmsNorm 1.86%、TopKV2 1.79%、RealDiv 1.39%；其中 Mul、Cast、ClipByValueV2、Add、Sigmoid 等向量/逐元素/类型转换类算子合计约47.64%，矩阵乘、注意力、批量矩阵乘和分组专家矩阵乘等核心计算合计约35.46%，说明除核心矩阵算力外，CAST类型转换、MUL逐元素乘法、Clip裁剪及MoE路由存在明显优化空间。四个 rank 的累计算子时间分别为153.258、154.381、153.982、148.346秒，均值约152.492秒，相对均值最大偏差约-2.72%，极差约3.96%，总体工作量较均衡；step_trace_time.csv 显示 Computing 约147.163～153.083秒，非重叠通信约12.936～19.233秒（rank0、rank3较高），rank0的 Stage/Free/Preparing与其余 rank存在差异，需结合完整时间线进一步判断主 rank 编排、编码、等待或重叠因素。</p>
+      <figure class="figure" aria-labelledby="fig-operator-title">
+      <figcaption class="figure-head"><span class="figure-no">FIG. 03</span><span class="figure-title" id="fig-operator-title">算子时间都花在哪？</span><span class="figure-unit">四卡合并 · 设备侧累计</span></figcaption>
+      <div class="hotspot-layout">
+        <div class="donut-wrap">
+          <div class="donut" style="background:conic-gradient(#ef6a2e 0.00% 17.30%, #e3a421 17.30% 28.98%, #1d4ed8 28.98% 40.62%, #0f9488 40.62% 52.19%, #7c5cd6 52.19% 61.11%, #d9536f 61.11% 69.42%, #d8ceb9 69.42% 100.00%)" role="img" aria-label="四卡合并算子累计耗时占比环形图：Mul 17.30%，Cast 11.68%，FusedInferAttentionScore 11.64%，MatMulV3 11.57%，GroupedMatmul 8.92%，ClipByValueV2 8.31%，其他算子 30.58%。">
+            <div class="donut-center"><b>609.967<small>s</small></b><span>四卡算子累计</span></div>
+          </div>
+        </div>
+        <div class="legend" aria-label="算子占比图例">
+          <div class="legend-item"><i style="background:#ef6a2e"></i><span class="legend-name">Mul</span><span class="legend-val">17.30%</span></div>
+          <div class="legend-item"><i style="background:#e3a421"></i><span class="legend-name">Cast</span><span class="legend-val">11.68%</span></div>
+          <div class="legend-item"><i style="background:#1d4ed8"></i><span class="legend-name">FusedInferAttentionScore</span><span class="legend-val">11.64%</span></div>
+          <div class="legend-item"><i style="background:#0f9488"></i><span class="legend-name">MatMulV3</span><span class="legend-val">11.57%</span></div>
+          <div class="legend-item"><i style="background:#7c5cd6"></i><span class="legend-name">GroupedMatmul</span><span class="legend-val">8.92%</span></div>
+          <div class="legend-item"><i style="background:#d9536f"></i><span class="legend-name">ClipByValueV2</span><span class="legend-val">8.31%</span></div>
+          <div class="legend-item"><i style="background:#d8ceb9"></i><span class="legend-name">其他算子</span><span class="legend-val">30.58%</span></div>
+        </div>
+      </div>
+      <div class="hotspot-highlights">
+        <div class="hotspot-card is-orange"><span class="hotspot-kicker">VECTOR / ELEMENTWISE / CAST</span><b>47.64%</b><span class="hotspot-name">向量 / 逐元素 / 类型转换</span><small>Mul · Cast · ClipByValueV2 · Add · Sigmoid</small></div>
+        <div class="hotspot-card is-teal"><span class="hotspot-kicker">CORE COMPUTE</span><b>35.46%</b><span class="hotspot-name">核心矩阵 / 注意力 / MoE 矩阵乘</span><small>FusedInferAttentionScore · MatMulV3 · GroupedMatmul · BatchMatMulV3</small></div>
+      </div>
+      <div class="figure-note"><b>口径：</b>设备侧算子累计 609.967 s 是四卡并行、重叠后的累计值，不等于单次墙钟 TIME_TOTAL；占比为四 rank 的 op_statistic.csv 汇总，前六类合计约 69.42%，其余归入“其他算子”。</div>
+    </figure>
+    <figure class="figure" aria-labelledby="fig-rank-title">
+      <figcaption class="figure-head"><span class="figure-no">FIG. 04</span><span class="figure-title" id="fig-rank-title">四张卡，负载很接近</span><span class="figure-unit">累计算子时间 / 秒</span></figcaption>
+      <div class="rank-chart" role="img" aria-label="四卡累计算子时间条形图：rank 0 153.258 秒；rank 1 154.381 秒；rank 2 153.982 秒；rank 3 148.346 秒。">
+        <div class="rank-row" style="--bar-color:#1d4ed8">
+          <div class="rank-label"><i></i>rank 0</div>
+          <div class="rank-track"><div class="rank-fill" style="width:99.27%"></div></div>
+          <div class="rank-value">153.258<small> s</small></div>
+        </div>
+        <div class="rank-row" style="--bar-color:#0f9488">
+          <div class="rank-label"><i></i>rank 1</div>
+          <div class="rank-track"><div class="rank-fill" style="width:100.00%"></div></div>
+          <div class="rank-value">154.381<small> s</small></div>
+        </div>
+        <div class="rank-row" style="--bar-color:#7c5cd6">
+          <div class="rank-label"><i></i>rank 2</div>
+          <div class="rank-track"><div class="rank-fill" style="width:99.74%"></div></div>
+          <div class="rank-value">153.982<small> s</small></div>
+        </div>
+        <div class="rank-row" style="--bar-color:#ef6a2e">
+          <div class="rank-label"><i></i>rank 3</div>
+          <div class="rank-track"><div class="rank-fill" style="width:96.09%"></div></div>
+          <div class="rank-value">148.346<small> s</small></div>
+        </div>
+      </div>
+      <div class="stat-pills"><span class="stat-pill">均值 <b>152.492 s</b></span><span class="stat-pill">相对均值最大偏差 <b>−2.72%</b></span><span class="stat-pill">极差 <b>约 3.96%</b></span></div>
+      <div class="figure-note"><b>观察：</b>柱长从 0 起算，四卡累计算子时间差距不大。不过 rank0 的 Stage / Free / Preparing 与其他 rank 存在差异，需结合完整时间线再判断主 rank 编排、编码、等待或重叠的影响。</div>
+    </figure>
     </section>
-<section class="wiki-section " id="sec-9">
-      <div class="section-label">SECTION 08</div>
-      <h2>08 · 结论、交付物与边界<a class="anchor" href="#sec-9" aria-label="本节链接">#</a></h2>
+<section class="wiki-section" id="sec-9">
+      <div class="chapter-head">
+        <div class="chapter-no" aria-hidden="true">08</div>
+        <div><div class="chapter-kicker">CHAPTER 08 · DELIVERABLES &amp; SCOPE</div><h2>结论、交付物与边界<a class="anchor" href="#sec-9" aria-label="本节链接">#</a></h2></div>
+      </div>
       <p>本次 profile 仅覆盖单个请求、单个 seed 和预览272p配置，未启用输入形状、调用栈、内存快照采集，也未验证540p、I2V、1080p refiner或多请求并发，因此定位为功能验证与性能热点初探，而非正式精度或性能基准。最终已生成8页中文报告《MAGI-2_Preview_测试与Profile分析报告.docx》、四Rank汇总表《MAGI-2_Profile_四Rank汇总.csv》和轻量摘要包《MAGI-2_测试结果摘要包.zip》，与完整压缩包、狐狸基线视频一起保存在桌面，可先交摘要包供老师快速阅读，再按需通过共享盘或移动介质提供完整 profile；完整时间线可用 MindStudio Insight（msInsight）或兼容 Perfetto/Profiler 工具进一步查看。</p>
+      <figure class="figure" aria-labelledby="fig-deliverables-title">
+      <figcaption class="figure-head"><span class="figure-no">FIG. 05</span><span class="figure-title" id="fig-deliverables-title">这次留下的交付物</span><span class="figure-unit">保存在服务器桌面</span></figcaption>
+      <ul class="deliverables" aria-label="交付物清单">
+          <li class="deliverable is-wide" style="--file-color:#1d4ed8"><span class="file-badge">DOCX</span><div><b class="file-name">MAGI-2_Preview_测试与Profile分析报告.docx</b><small>8 页中文报告 · 核心交付物</small></div></li>
+          <li class="deliverable" style="--file-color:#0f9488"><span class="file-badge">CSV</span><div><b class="file-name">MAGI-2_Profile_四Rank汇总.csv</b><small>四 Rank 汇总表</small></div></li>
+          <li class="deliverable" style="--file-color:#ef6a2e"><span class="file-badge">ZIP</span><div><b class="file-name">MAGI-2_测试结果摘要包.zip</b><small>轻量摘要包 · 先给老师快速阅读</small></div></li>
+          <li class="deliverable" style="--file-color:#7c5cd6"><span class="file-badge">TAR</span><div><b class="file-name">magi2_profile_parsed.tar.gz</b><small>完整解析结果 · 8,469,238,398 字节 · 约 7.89 GiB</small></div></li>
+          <li class="deliverable" style="--file-color:#d9536f"><span class="file-badge">MP4</span><div><b class="file-name">magi2_272p_100steps_seed42.mp4</b><small>狐狸基线视频 · 1,924,916 字节 · 10 秒</small></div></li>
+      </ul>
+      <div class="figure-note"><b>怎么读：</b>先看摘要包或 8 页中文报告；完整 profile 压缩包与狐狸基线视频可按需通过共享盘或移动介质提供。完整时间线可用 MindStudio Insight（msInsight）或兼容 Perfetto / Profiler 的工具查看。</div>
+    </figure>
     </section>
+      <aside class="scope-banner" aria-label="实测边界">
+        <span class="scope-icon" aria-hidden="true">!</span>
+        <div><b>这篇实测的边界</b><p>单请求 · 单 seed · 272p Preview；未采集输入形状、调用栈、内存快照；未验证 540p、I2V、1080p refiner 或多请求并发。这是功能验证与性能热点初探，不是正式精度 / 性能基准。</p></div>
+      </aside>
       <div class="wiki-footer">
-        <span>why的wiki · MAGI-2 部署与 Profile 笔记</span>
-        <span>公开静态页面 · 更新于 2026-12-22</span>
+        <div><span class="footer-sign">— Why <b>·</b> 2026.12.22</span><span>why的wiki · MAGI-2 部署与 Profile 实践笔记</span><small>WRITTEN &amp; MEASURED BY WHY</small></div>
+        <div style="text-align:right">公开静态页面 · 最后更新 2026-12-22<br>Made with curiosity &amp; a lot of logs.</div>
       </div>
     </main>
   </div>
@@ -235,14 +715,14 @@ mark{background:#fff1a8;color:inherit;border-radius:2px;padding:0 1px}
   var progress=document.getElementById('readingProgress');
   var topBtn=document.getElementById('toTop');
   var links=Array.prototype.slice.call(document.querySelectorAll('.toc a'));
-  var sections=Array.prototype.slice.call(document.querySelectorAll('.wiki-section'));
+  var sections=Array.prototype.slice.call(document.querySelectorAll('.summary,.wiki-section'));
   function onScroll(){
     var h=document.documentElement;
     var max=h.scrollHeight-h.clientHeight;
     var pct=max>0?Math.min(100,Math.max(0,(h.scrollTop||document.body.scrollTop)/max*100)):0;
     progress.style.width=pct+'%';
     if((h.scrollTop||document.body.scrollTop)>500){topBtn.classList.add('show');}else{topBtn.classList.remove('show');}
-    var pos=(h.scrollTop||document.body.scrollTop)+120;
+    var pos=(h.scrollTop||document.body.scrollTop)+130;
     var cur=sections[0];
     for(var i=0;i<sections.length;i++){ if(sections[i].offsetTop<=pos) cur=sections[i]; }
     links.forEach(function(a){ a.classList.toggle('active', a.getAttribute('data-target')===cur.id); });
@@ -294,7 +774,7 @@ mark{background:#fff1a8;color:inherit;border-radius:2px;padding:0 1px}
     if(!hits.length){ results.innerHTML='<div class="search-empty">没有找到“'+escHtml(input.value.trim())+'”，换个词试试。</div>'; return; }
     results.innerHTML=hits.map(function(h){
       var title=escHtml(h.sec.num+' · '+h.sec.title);
-      return '<button type="button" class="search-result" data-id="'+h.sec.id+'"><b>'+title+' <span style="display:inline;font-weight:400;color:#8ba0b6">· '+h.count+' 处</span></b><span>'+makeSnippet(h.sec.text,q)+'</span></button>';
+      return '<button type="button" class="search-result" data-id="'+h.sec.id+'"><b>'+title+' <span class="search-count">· '+h.count+' 处</span></b><span class="search-snippet">'+makeSnippet(h.sec.text,q)+'</span></button>';
     }).join('');
     results.querySelectorAll('.search-result').forEach(function(btn){
       btn.addEventListener('click',function(){
