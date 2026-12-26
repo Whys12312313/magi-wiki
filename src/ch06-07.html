@@ -1,0 +1,163 @@
+    <section class="chapter" id="flash" data-title="FlashAttention：不把 N×N 矩阵完整写出来">
+      <p class="chapter-label"><span class="num">06</span> 访存优化</p>
+      <h2>FlashAttention：<br>不把 N×N 矩阵完整写出来</h2>
+      <p class="lede">它没有近似注意力，也没有改变数学结果。FlashAttention 做的是更聪明地安排数据在 HBM 与 SRAM 之间的搬运：分块计算，在线归一化，反向时重算。</p>
+      <div class="callout">
+        <span class="callout-label">先说结论</span>
+        <p>标准 Attention 会显式生成一个 N × N 的分数矩阵（乘以头数），做 softmax 后再乘 V。序列长到上万时，这个中间矩阵非常占显存，而且每一步都要读写 HBM。FlashAttention 把 Q、K、V 切块，在片上 SRAM 里边算边更新 softmax 的统计量，输出同样的注意力结果，却不需要把完整 N × N 矩阵写回 HBM。</p>
+      </div>
+      <div class="diagram">
+        <p class="diagram-label">标准 Attention vs FlashAttention · 数据放在哪里</p>
+        <div class="flow">
+          <div class="node"><b>标准路径</b><small>HBM 为中心</small></div><span class="arrow">→</span>
+          <div class="node warm"><b>S = QKᵀ</b><small>写回 N × N 矩阵</small></div><span class="arrow">→</span>
+          <div class="node warm"><b>softmax(S)</b><small>再读写 N × N</small></div><span class="arrow">→</span>
+          <div class="node"><b>O = A V</b><small>再写出 N × d</small></div>
+        </div>
+        <div class="flow" style="margin-top:12px">
+          <div class="node"><b>FlashAttention</b><small>按块流式处理</small></div><span class="arrow">→</span>
+          <div class="node green"><b>Qᵢ, Kⱼ, Vⱼ 进 SRAM</b><small>不落完整分数矩阵</small></div><span class="arrow">→</span>
+          <div class="node green"><b>在线 softmax</b><small>维护 mᵢ, ℓᵢ, Oᵢ</small></div><span class="arrow">→</span>
+          <div class="node dark"><b>最终 O = Oᵢ / ℓᵢ</b><small>只写 N × d 输出</small></div>
+        </div>
+        <p class="flow-caption">HBM 容量大但慢，SRAM 在计算单元旁边、很小但快。FlashAttention 的核心是 IO-aware：通过分块提高数据在 SRAM 中的复用，减少 HBM 流量。</p>
+      </div>
+      <h3>为什么中间矩阵这么贵？算一笔数</h3>
+      <div class="prose">
+        <p>假设序列长度 N = 15,000，24 个注意力头，使用 BF16（每元素 2 字节）。一个头的分数矩阵有 15,000² = 2.25 亿个元素，约 450 MB；24 个头就是约 <strong>10.8 GB</strong>。这还只是一个 CFG 分支的一层，而主 DiT 有 40 层。即使逐层释放，它也会反复占用巨大带宽；如果不小心保存下来，显存直接爆掉。</p>
+        <p>Attention 真正需要留下的输出 O 只有 N × d：15,000 × 3,072 × 2 字节约为 88 MB。FlashAttention 的目标，就是不让中间那个 N × N 矩阵成为显存里的主角。</p>
+      </div>
+      <div class="callout warm">
+        <span class="callout-label">注意区分</span>
+        <p>FlashAttention 的复杂度仍然是 <strong>O(N²d)</strong> 时间、<strong>O(N)</strong> 额外显存（相对于输入输出大小）。它是“同样的精确注意力，更少的 HBM 读写”，不是线性注意力，也不是稀疏注意力。它让长序列更可承受，但没有消除 N² 项本身。</p>
+      </div>
+      <h3>在线 softmax：不看完所有分数，也能先归一化</h3>
+      <div class="prose">
+        <p>普通 softmax 要先遍历整行分数求最大值与指数和，再逐项除以总和。FlashAttention 对 query 块 Qᵢ 逐块遍历所有 key / value 块 (Kⱼ, Vⱼ)，维护三个运行中的量：当前行的最大值 m、指数和 ℓ、加权输出 O。每来一个新块，就用新的局部最大值修正旧统计量：</p>
+      </div>
+      <div class="formula">
+        m<sub>new</sub> = max(m, max(S<sub>ij</sub>)) &nbsp;&nbsp;&nbsp; α = exp(m − m<sub>new</sub>)
+        <small>α 是“旧结果要乘的修正系数”。因为 exp 的基准从旧最大值换成了新最大值，旧指数和与旧输出都需要重新缩放。</small>
+      </div>
+      <div class="formula">
+        ℓ<sub>new</sub> = α · ℓ + Σ exp(S<sub>ij</sub> − m<sub>new</sub>) &nbsp;&nbsp;&nbsp; O<sub>new</sub> = α · O + exp(S<sub>ij</sub> − m<sub>new</sub>) V<sub>j</sub>
+        <small>等遍历完所有 key 块，O / ℓ 就是精确的 softmax 加权结果。这个递推在数学上等价于一次性算完整 softmax。</small>
+      </div>
+      <figure class="code">
+        <figcaption><span>伪代码 · FlashAttention 前向的循环骨架</span><button class="copy" type="button">复制</button></figcaption>
+<pre><code># Q: [N, d]，按行切成块 Q_i；K, V: [N, d]，按行切成块 K_j, V_j
+# 每个块放进片上 SRAM；m, l, O 是当前 query 块逐行的运行状态
+
+for i in blocks(N):                  # 外层遍历 query 块
+    load Q_i
+    m = -inf ; l = 0 ; O = 0         # 每行独立的运行统计量
+    for j in blocks(N):              # 内层遍历 key/value 块
+        load K_j, V_j
+        S = (Q_i @ K_j.T) * scale    # 小块分数，留在 SRAM
+        m_new = max(m, rowmax(S))
+        alpha = exp(m - m_new)       # 修正旧统计量
+        P = exp(S - m_new)
+        l = alpha * l + rowsum(P)
+        O = alpha * O + P @ V_j      # 增量更新加权和
+        m = m_new
+    write O / l                      # 归一化后写出，仅 N × d</code></pre>
+      </figure>
+      <div class="grid-2">
+        <div class="card"><span class="card-kicker">FORWARD</span><h3>不保存 N × N 的 P</h3><p>前向只输出 O，并在需要时为反向保存少量逐行统计量（如 m、ℓ），而不是完整注意力权重矩阵。因此额外显存从 O(N²) 降到 O(N)。</p></div>
+        <div class="card"><span class="card-kicker">BACKWARD</span><h3>重计算换显存</h3><p>反向传播需要 softmax 的中间值。FlashAttention 用保存的 Q、K、V、O 和统计量在 SRAM 中重算分数块，再算梯度。多做了计算，但省下大量 HBM 读写与显存。</p></div>
+      </div>
+      <h3>为什么快，快在哪里？</h3>
+      <div class="branch-list">
+        <div class="branch"><b>HBM 流量下降</b><p>不再把 N × N 矩阵反复写出读回；Q、K、V 的小块被放进 SRAM 后完成缩放、mask、softmax、乘 V，融合成一个 kernel。</p></div>
+        <div class="branch"><b>kernel 启动更少</b><p>原本一串逐元素 kernel 被一个 FlashAttention kernel 取代，降低启动与调度开销。</p></div>
+        <div class="branch"><b>更好的并行与流水</b><p>query 块可并行分给多个线程块；现代 GPU 内核用异步拷贝、双缓冲、warp specialization 把访存与计算重叠。FA2 / FA3 等版本进一步针对不同 GPU 架构优化。</p></div>
+        <div class="branch"><b>变长与 mask 融合</b><p>varlen 内核可直接处理打包的变长序列，避免 padding；因果 mask 可跳过上三角块，双向注意力则不能这样省。</p></div>
+      </div>
+      <div class="spotlight">
+        <div class="spot-head"><span class="card-kicker">Zoom in</span><span class="tag green">MAGI-2 Preview</span><span class="tag">FP32 attention sink</span></div>
+        <h3>MAGI-2 的 attention sink：给 softmax 留一个“不取信息”的去处</h3>
+        <p>Preview 的每个注意力头都有一个可学习的 <strong>attention sink logit</strong>。它可以理解为在 softmax 的分母里额外加入一个“虚拟位置”的分数，让某些 query 可以把一部分权重放在“这里不取任何真实 token 的信息”上，而不是被迫把全部权重分给真实位置。这对生成模型的稳定性和表达很有用。</p>
+        <p>问题是，FlashAttention 的分块内核通常不物化完整分数矩阵，怎么把这个额外 logit 放进去？vLLM-Omni 在 MUSA 上使用 FlashAttention-3 varlen，并以 <strong>FP32 log-sum-exp 修正</strong>把 sink 纳入归一化。直觉是：sink 只改变每行 softmax 的归一化常数，可以在不写回 N × N 矩阵的情况下修正输出；用 FP32 累加这个常数可减少大数值下的精度损失。</p>
+        <p class="small mb-0">这说明“模型结构的新发明”和“kernel 的数学接口”要配合设计：不是简单把标准 FlashAttention 当黑盒调用就结束。</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>问题</th><th>FlashAttention 的答案</th><th>它不负责的事</th></tr></thead>
+          <tbody>
+            <tr><td>能否不生成完整 N × N 矩阵？</td><td>可以，分块流式 softmax，只写 O</td><td>不减少 O(N²d) 的理论计算量</td></tr>
+            <tr><td>softmax 还精确吗？</td><td>是，在线重缩放保持数学等价</td><td>不是近似方法，不改变模型输出</td></tr>
+            <tr><td>长序列显存呢？</td><td>额外显存 O(N)，反向重算</td><td>Q、K、V 和输出本身仍随 N 增长</td></tr>
+            <tr><td>可以配合 mask 吗？</td><td>因果 mask、变长序列、自定义 mask 可在块上处理</td><td>不自动把稠密注意力变成稀疏注意力</td></tr>
+            <tr><td>怎样再省计算？</td><td>配合更快的 GPU 内核、并行与量化</td><td>要少算位置对，需要第 07 章的稀疏化思路</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout">
+        <span class="callout-label">一句话带走</span>
+        <p>FlashAttention 是 <strong>IO-aware 的精确注意力</strong>：把大矩阵拆成能放进 SRAM 的小块，用在线 softmax 增量得到结果，通过重计算节省显存。它解决的是“搬运太贵”，不是“平方太贵”。</p>
+      </div>
+    </section>
+
+    <section class="chapter" id="sparse" data-title="稀疏注意力：有选择地看，才可能少算">
+      <p class="chapter-label"><span class="num">07</span> 稀疏化</p>
+      <h2>稀疏注意力：<br>有选择地看，才可能真的少算</h2>
+      <p class="lede">FlashAttention 让稠密注意力跑得更快，但每个 query 仍然要看每个 key。稀疏注意力改变的是连接图本身：只计算一部分位置对，把 O(N²) 的注意力矩阵变得稀疏。</p>
+      <div class="diagram">
+        <p class="diagram-label">N × N 分数矩阵里的三种“看”法</p>
+        <div class="flow centered">
+          <div class="node"><b>Full</b><small>每个 query 看全部 key</small></div><span class="arrow">→</span>
+          <div class="node warm"><b>Window / Block-sparse</b><small>只看局部块或选定块</small></div><span class="arrow">→</span>
+          <div class="node dark"><b>Top-k / 动态稀疏</b><small>按分数或路由选择</small></div>
+        </div>
+        <p class="flow-caption">把矩阵画成行（query）与列（key）的方格：稠密是满格；滑动窗口是沿对角线的一条带；块稀疏是按块保留或丢弃；动态 top-k 则每个 query 保留自己最相关的若干列。被丢弃的格子不参与 softmax，也不产生计算。</p>
+      </div>
+      <div class="grid-2">
+        <div class="card"><span class="card-kicker">LOCAL / WINDOW</span><h3>局部窗口</h3><p>每个 token 只看前后固定距离内的邻居，或只在一个局部时空窗口里互相看。复杂度可降到 O(N · w)。代价是远处信息需要多层堆叠、全局 token 或稀疏捷径才能传播。</p></div>
+        <div class="card"><span class="card-kicker">BLOCK-SPARSE</span><h3>块稀疏</h3><p>以块为单位保留或跳过连接，块大小与 GPU Tensor Core 的 tile 对齐。硬件喜欢规则的大块，所以它比逐元素的任意稀疏更容易高效实现。</p></div>
+        <div class="card"><span class="card-kicker">GLOBAL + LOCAL</span><h3>全局 token + 局部注意力</h3><p>Longformer / BigBird 一类方法让少数特殊 token 或随机 token 做全局连接，其他 token 只看窗口。局部负责细节，全局负责把远处信息带过来。</p></div>
+        <div class="card warm"><span class="card-kicker">LEARNED / TOP-K</span><h3>学出来的稀疏</h3><p>用路由网络、低秩估计或打分器预测哪些 key 重要，只对 top-k 做精确注意力。它更贴近数据，但索引、排序与不规则访存可能抵消一部分理论收益。</p></div>
+      </div>
+      <h3>为什么“少算”不等于“更快”？</h3>
+      <div class="prose">
+        <p>稠密矩阵乘是 GPU 最擅长的规则工作：大块、连续、可预测，Tensor Core 的吞吐很高。稀疏如果只是把矩阵里的元素随意置零，GPU 仍可能按稠密方式算；真正要省时间，必须有专门的稀疏 kernel，只加载、只计算被保留的块。</p>
+        <p>动态 top-k 还会带来排序、索引构造、每个 query 选中数量不一导致的负载不均，以及不规则 gather 的带宽浪费。因此很多实用方法偏好<strong>静态的块结构</strong>：窗口或固定 block pattern 不需要运行时排序，容易分块并行，也便于与 FlashAttention 类内核结合。</p>
+      </div>
+      <div class="callout">
+        <span class="callout-label">把三兄弟排清楚</span>
+        <p><strong>FlashAttention</strong>：仍是稠密、精确注意力，优化的是 HBM 读写。<strong>稀疏注意力</strong>：只算部分位置对，真的减少 O(N²) 项的工作量，但可能损失一些连接或引入索引开销。<strong>线性注意力</strong>：通过核函数或递推重写 softmax，使时间随 N 线性增长，是一种近似或不同的注意力形式。三者不是同义词。</p>
+      </div>
+      <div class="spotlight">
+        <div class="spot-head"><span class="card-kicker">Evidence check</span><span class="tag warm">别混淆版本与模块</span><span class="tag green">MAGI-2 Preview</span></div>
+        <h3>MAGI-2 到底哪里用了稀疏？要把三层事实分开</h3>
+        <p><strong>第一层：主干。</strong>公开的 vLLM-Omni 技术分析明确写到，Preview 的主干是 24 个注意力头的<strong>双向 full MHA</strong>。它的 Attention 仍然是每个位置看每个位置，靠 FlashAttention 做 IO 优化，而不是靠 token 稀疏来省掉位置对。<a class="cite" href="#ref-vllm">[2]</a></p>
+        <p><strong>第二层：1080p refiner。</strong>Preview 的高分辨率精修不是把主 DiT 原样放大，而是把低分辨率 latent 上采样、重新加噪后，交给一个约 <strong>6.7B 的 dense refiner</strong> 做 5 步精修。这个 refiner 的注意力是 <strong>block-window attention</strong>：按块和局部窗口组织注意力，以控制高分辨率视频 token 爆炸的成本。这里的“dense”指它不是 MoE 主干，并不意味着它的注意力没有任何稀疏结构。</p>
+        <p><strong>第三层：MagiAttention 库。</strong>Sand AI 开源的 MagiAttention 是一个灵活的分布式注意力库，支持多种 mask、Flexible Flash Attention、block-sparse / irregular 等能力，并关注负载均衡。库<em>支持</em>稀疏模式，不等于 Preview 主干的默认配置<em>就是</em>稀疏注意力；一个模型在不同分辨率、版本或推理后端下可能选择不同模式。</p>
+        <div class="facts">
+          <div class="fact"><b>Full MHA</b><span>Preview 主 DiT：24 头、双向、稠密注意力</span></div>
+          <div class="fact"><b>Block-window</b><span>1080p refiner：按块和局部窗口控制高分辨率成本</span></div>
+          <div class="fact"><b>MagiAttention</b><span>支持灵活 mask、block-sparse 等能力的注意力库</span></div>
+        </div>
+        <p class="small mb-0">所以如果看到“MAGI-2 用稀疏注意力”这句话，先问：说的是主 DiT、1080p refiner，还是 MagiAttention 支持的一种执行模式？把这三者分开，技术判断才准确。</p>
+      </div>
+      <h3>把视频放进窗口：为什么 block-window 特别适合高分辨率？</h3>
+      <div class="prose">
+        <p>视频 latent 的 token 同时在空间（H、W）与时间（T）上展开。分辨率提高时，token 数会按面积或体积增长，稠密注意力的 N² 很快变得不可承受。但在局部时空邻域里，像素与帧之间的关联通常最强；远处的关系可以先由低分辨率主干压缩、再在上采样后的精修阶段补回。</p>
+        <p>block-window 把序列划分成块或窗口，只在窗口内部（以及实现定义的重叠或全局连接）做注意力。这样每个 token 的注意力范围从 N 降到窗口大小 w 左右，计算从 O(N²d) 降到约 O(N w d)，且块结构规则、对硬件友好。窗口大小、是否跨块重叠、是否保留全局 token，都是设计选择，需要看具体实现与消融实验，不能只凭名字推断。</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>方法</th><th>每个 query 看谁</th><th>主要收益</th><th>主要代价</th></tr></thead>
+          <tbody>
+            <tr><td>Full attention</td><td>所有 token</td><td>连接最全，表达直接</td><td>O(N²) 计算与访存压力</td></tr>
+            <tr><td>Sliding window</td><td>固定半径内的邻居</td><td>简单规则，计算线性于 N·w</td><td>远距离依赖要多层传播或全局 token</td></tr>
+            <tr><td>Block-sparse</td><td>选定的块</td><td>块级稀疏，容易映射到 GPU tile</td><td>需要设计或学习保留哪些块</td></tr>
+            <tr><td>Global + local</td><td>局部邻居 + 少数全局 token</td><td>兼顾细节与长程信息</td><td>全局 token 数量与选择策略需调</td></tr>
+            <tr><td>Dynamic top-k</td><td>每个 query 自己选出的 k 个 key</td><td>按内容自适应，可能保留更相关连接</td><td>排序、索引、负载不均与不规则访存</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout warm">
+        <span class="callout-label">一句话带走</span>
+        <p>FlashAttention 让“全看”更省显存带宽；稀疏注意力让“只看一部分”成为可能。做 MAGI-2 的架构判断时，先定位模块：主干 full MHA、1080p refiner 的 block-window、以及 MagiAttention 提供的稀疏能力，是三个不同层面的陈述。</p>
+      </div>
+    </section>

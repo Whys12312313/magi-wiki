@@ -1,0 +1,157 @@
+    <section class="chapter" id="map" data-title="写在前面：一条主线">
+      <p class="chapter-label"><span class="num">00</span> 写在前面</p>
+      <h2>先记住一条主线：<br>表示 → 混合 → 生成 → 加速</h2>
+      <p class="lede">多模态模型看起来部件很多，其实一直在回答四个问题：信息怎么变成向量？不同位置怎么交换信息？模型用什么目标学会生成？怎样在真实硬件上算得更快？</p>
+      <div class="grid-2">
+        <div class="card"><span class="card-kicker">01 · REPRESENTATION</span><h3>表示：把世界变成 token</h3><p>文字切成 token；图像切成 patch；视频压成时空 latent；声音变成音频帧或离散码。进入 Transformer 后，它们都是一串带特征的向量。</p></div>
+        <div class="card"><span class="card-kicker">02 · MIXING</span><h3>混合：Attention 负责跨位置</h3><p>Self-Attention 让每个位置从其他位置取信息；FFN 则在每个位置内部做非线性变换。MoE 把 FFN 的一部分换成“按需调用”的专家。</p></div>
+        <div class="card"><span class="card-kicker">03 · GENERATION</span><h3>生成：预测下一个，或去掉噪声</h3><p>LLM 自回归地预测下一个 token；DiT 接收带噪 latent 与时间步，反复预测噪声或速度，经过 N 步采样后由 VAE 解码成画面。</p></div>
+        <div class="card accent"><span class="card-kicker">04 · ACCELERATION</span><h3>加速：少搬、少算、并行</h3><p>融合算子减少显存往返；MoE 减少每 token 的激活计算；FlashAttention 用分块和重计算减少 HBM 访问；稀疏注意力直接跳过部分位置对。</p></div>
+      </div>
+      <div class="callout warm">
+        <span class="callout-label">版本先对齐</span>
+        <p>这页主要以 <strong>MAGI-2 Preview</strong> 为例：公开资料给出的规模约为 <strong>114B 总参数 / 6B 激活参数</strong>，统一生成音视频。2026 年 11 月发布的正式 MAGI-2 扩大到约 480B 总参数 / 28B 激活参数。两者设计思想相通，但参数、层数与实验数字不要混用。</p>
+      </div>
+      <p class="small">阅读建议：第一次读可以跳过代码和公式，只看图与加粗结论；第二遍再回来核对形状、计算量和实现细节。</p>
+    </section>
+
+    <section class="chapter" id="attention" data-title="Attention：模型如何“看”">
+      <p class="chapter-label"><span class="num">01</span> Attention 结构</p>
+      <h2>Attention：每个位置，<br>该向谁取多少信息？</h2>
+      <p class="lede">Attention 的输出，是 value 的加权平均；权重由 query 和 key 的匹配程度决定。先记住这个直觉，再记公式。</p>
+      <div class="grid-3">
+        <div class="card"><span class="card-kicker">QUERY · Q</span><h3>我在找什么？</h3><p>当前位置发出的查询向量。它和其他位置的 key 做点积，得到匹配分数。</p></div>
+        <div class="card"><span class="card-kicker">KEY · K</span><h3>我有什么标签？</h3><p>每个位置用来“被查询”的向量。分数越高，说明这个位置的信息与当前 query 越相关。</p></div>
+        <div class="card warm"><span class="card-kicker">VALUE · V</span><h3>我携带什么内容？</h3><p>真正被加权汇总的信息。权重来自 Q–K，汇总的对象是 V，而不是 K。</p></div>
+      </div>
+      <div class="formula" role="math" aria-label="Attention of Q K V equals softmax of Q K transpose over square root of d k times V">
+        Attention(Q, K, V) <span class="op">=</span> softmax <span class="op">(</span> QK<sup>T</sup> / √d<sub>k</sub> <span class="op">)</span> V
+        <small>Q、K、V 都来自同一个输入 X 的三组线性变换；在 self-attention 中它们不是三份不同的输入。</small>
+      </div>
+      <div class="diagram">
+        <p class="diagram-label">形状流 · 单头注意力</p>
+        <div class="flow">
+          <div class="node"><b>输入 X</b><small>N × d</small></div><span class="arrow">→</span>
+          <div class="node green"><b>Q, K, V</b><small>各 N × d</small></div><span class="arrow">→</span>
+          <div class="node"><b>S = QKᵀ / √dₖ</b><small>N × N 分数</small></div><span class="arrow">→</span>
+          <div class="node"><b>softmax 按行</b><small>A：N × N 权重</small></div><span class="arrow">→</span>
+          <div class="node dark"><b>O = A V</b><small>N × dₕ</small></div>
+        </div>
+        <p class="flow-caption">N 是序列长度，d 是隐藏维度。多头注意力会把 d 分成 h 个 dₕ = d / h 的子空间并行计算，再把各头输出拼回 d 维，经过一次输出投影。每个头都能学习不同的“关注方式”。</p>
+      </div>
+      <div class="prose">
+        <h3>为什么要除以 √dₖ？</h3>
+        <p>Q 和 K 的每个分量近似独立、零均值、方差为 1 时，它们的点积方差会随 dₖ 增大。如果不缩放，分数容易变得很大，softmax 被推到饱和区：一个位置拿走几乎全部权重，其他位置接近 0，梯度也会变小。除以 √dₖ 是把分数方差拉回量级 1 的稳定化手段。</p>
+        <h3>Mask 在哪里加？</h3>
+        <p>Mask 加在 softmax 之前的分数矩阵上。Decoder-only 的 LLM 用<strong>因果 mask</strong>：位置 i 不能看见 j &gt; i 的未来 token，未来位置的分数被设成 −∞，softmax 后权重为 0。视觉 DiT 常使用双向注意力；MAGI-2 Preview 的主干也是双向 full attention。<a class="cite" href="#ref-vllm">[2]</a></p>
+      </div>
+      <h3 class="mt-28">算一笔账：Attention 的 FLOPs 量级</h3>
+      <p class="small">按一次乘加计 2 FLOPs，只数主要矩阵乘，忽略 bias、softmax、mask、归一化等开销。</p>
+      <div class="grid-2">
+        <div class="card"><span class="card-kicker">线性投影</span><span class="big">≈ 8Nd²</span><h3>和序列长度成线性</h3><p>Q、K、V 三个投影加输出投影 O，共四个 d × d 矩阵乘。每多一个 token，只多一份固定投影成本。</p></div>
+        <div class="card warm"><span class="card-kicker">注意力矩阵</span><span class="big">≈ 4N²d</span><h3>和序列长度成平方</h3><p>QKᵀ 得到 N × N 分数，A·V 再汇总。序列翻倍，这两步的计算量约变成 4 倍。</p></div>
+      </div>
+      <div class="callout">
+        <span class="callout-label">长上下文为什么贵</span>
+        <p>总矩阵乘 FLOPs 约为 <strong>8Nd² + 4N²d</strong>。当 N 还不大时，投影项占主导；当 N 远大于 d，N² 项开始统治一切。视频的 token 数动辄上万，这就是为什么后面的 FlashAttention、稀疏注意力和序列并行都重要。</p>
+      </div>
+      <figure class="code">
+        <figcaption><span>PyTorch 风格 · 多头自注意力主干</span><button class="copy" type="button">复制</button></figcaption>
+<pre><code>import torch
+import torch.nn as nn
+
+class SelfAttention(nn.Module):
+    def __init__(self, d, h):
+        super().__init__()
+        self.h, self.dh = h, d // h
+        self.qkv = nn.Linear(d, 3 * d, bias=False)
+        self.out = nn.Linear(d, d, bias=False)
+
+    def forward(self, x):                 # x: [B, N, d]
+        B, N, D = x.shape
+        q, k, v = self.qkv(x).chunk(3, dim=-1)
+        q, k, v = (t.view(B, N, self.h, self.dh)
+                    .transpose(1, 2)          # [B, h, N, dh]
+                   for t in (q, k, v))
+
+        scores = q @ k.transpose(-2, -1) / self.dh ** 0.5
+        # 因果模型在这里把上三角分数设为 -inf；视觉 DiT 常不加
+        attn = scores.softmax(dim=-1)
+        y = (attn @ v).transpose(1, 2).reshape(B, N, D)
+        return self.out(y)                # [B, N, d]</code></pre>
+      </figure>
+      <p class="small">这段代码只保留主干，方便对照形状；真实推理会调用 SDPA / FlashAttention 一类融合算子，不会真的把完整的 N × N 矩阵长期留在 HBM。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>变体</th><th>K / V 的头数</th><th>主要权衡</th></tr></thead>
+          <tbody>
+            <tr><td>MHA 多头注意力</td><td>与 Q 一样多，每头独立</td><td>表达力强；KV cache 最大。MAGI-2 Preview 的 24 个注意力头属于这一类。</td></tr>
+            <tr><td>MQA 多查询注意力</td><td>所有 Q 头共享 1 组 K/V</td><td>KV cache 明显缩小；表达力可能受限。</td></tr>
+            <tr><td>GQA 分组查询注意力</td><td>Q 头分组，每组共享 K/V</td><td>介于两者之间，常用于大模型推理。别把这里的“头”与后面 MoE 的 12 个 latent 头混淆。</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout">
+        <span class="callout-label">自检一句话</span>
+        <p>Q、K、V 都是由输入 X 学出来的；Q 和 K 决定“权重”，V 提供“被加权的内容”。输出每个位置仍是一个 d 维向量。</p>
+      </div>
+    </section>
+
+    <section class="chapter" id="block" data-title="Transformer Block：从 token 到上下文">
+      <p class="chapter-label"><span class="num">02</span> Transformer Block</p>
+      <h2>一个 Block：<br>Attention 混合，FFN 消化</h2>
+      <p class="lede">现代 Transformer 的主干非常克制：归一化、Attention、残差、归一化、FFN、残差，重复很多层。复杂的是数据与目标，不是积木数量。</p>
+      <div class="diagram">
+        <p class="diagram-label">Pre-Norm Transformer Block · 主干数据流</p>
+        <div class="flow centered">
+          <div class="node"><b>输入 x</b><small>N × d</small></div><span class="arrow">→</span>
+          <div class="node"><b>Norm</b><small>归一化</small></div><span class="arrow">→</span>
+          <div class="node green"><b>Self-Attention</b><small>跨 token 混合</small></div><span class="arrow">→</span>
+          <div class="node warm"><b>+ 残差</b><small>x + Attn(...)</small></div><span class="arrow">→</span>
+          <div class="node"><b>Norm</b><small>再归一化</small></div><span class="arrow">→</span>
+          <div class="node green"><b>FFN / MoE</b><small>逐 token 变换</small></div><span class="arrow">→</span>
+          <div class="node warm"><b>+ 残差</b><small>得到输出</small></div>
+        </div>
+        <p class="flow-caption">Pre-Norm 指在子层输入之前做归一化，让深层训练更稳定。残差把原信息直接抄到后面，使模型不必在每一层重新编码一切。</p>
+      </div>
+      <div class="formula">
+        h = x + Attention(Norm(x)) &nbsp;&nbsp;→&nbsp;&nbsp; y = h + FFN(Norm(h))
+        <small>一个 Block 的两条子层：先跨位置交换，再逐位置加工；两条都有残差连接。</small>
+      </div>
+      <div class="grid-2">
+        <div class="card"><span class="card-kicker">TOKEN MIXING</span><h3>Self-Attention：位置之间</h3><p>每个 token 根据与其他 token 的关系更新自己。它负责上下文、指代、跨模态对齐，也是主要的长程信息通道。</p></div>
+        <div class="card"><span class="card-kicker">CHANNEL MIXING</span><h3>FFN：每个位置内部</h3><p>对每个 token 独立地做“升维 → 非线性 → 降维”。Attention 的结果在这里被进一步加工，而不是继续和其他 token 交换。</p></div>
+      </div>
+      <div class="prose">
+        <h3>FFN 与 SwiGLU</h3>
+        <p>最朴素的 FFN 是两层线性加激活：<code>W₂ · GELU(W₁x)</code>，中间维度通常扩大到 4d。很多现代模型改用 SwiGLU：一条支路算门控，另一条支路提供内容，逐元素相乘后再降维。</p>
+      </div>
+      <div class="formula">
+        SwiGLU(x) <span class="op">=</span> W<sub>down</sub> <span class="op">(</span> SiLU(W<sub>gate</sub>x) <span class="op">⊙</span> W<sub>up</sub>x <span class="op">)</span>
+        <small>⊙ 是逐元素相乘；门控支路决定“放行多少”，内容支路提供要加工的特征。</small>
+      </div>
+      <figure class="code">
+        <figcaption><span>PyTorch 风格 · 一个最小 Block</span><button class="copy" type="button">复制</button></figcaption>
+<pre><code>class Block(nn.Module):
+    def __init__(self, d, h):
+        super().__init__()
+        self.n1, self.n2 = nn.LayerNorm(d), nn.LayerNorm(d)
+        self.attn = SelfAttention(d, h)
+        self.ffn = nn.Sequential(
+            nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d)
+        )
+
+    def forward(self, x):
+        x = x + self.attn(self.n1(x))     # 跨 token：取上下文
+        x = x + self.ffn(self.n2(x))      # 逐 token：做变换
+        return x</code></pre>
+      </figure>
+      <div class="grid-2">
+        <div class="card"><span class="card-kicker">NORM</span><h3>LayerNorm / RMSNorm</h3><p>稳定数值尺度。RMSNorm 只按均方根缩放，少了减均值的一步，计算更省；两者都不改变张量形状。</p></div>
+        <div class="card"><span class="card-kicker">POSITION</span><h3>位置信息从哪里来</h3><p>纯 Attention 对顺序不敏感。LLM 常用 RoPE 把相对位置旋转进 Q/K；视觉模型用二维/三维位置编码，视频还要编码时间轴。</p></div>
+      </div>
+      <div class="callout">
+        <span class="callout-label">一句话带走</span>
+        <p>Attention 负责“向别人取信息”，FFN 负责“自己消化信息”，残差让信息可以直通。把这一层堆很多次，就是 Transformer 的深度。</p>
+      </div>
+    </section>

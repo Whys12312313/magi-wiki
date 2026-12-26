@@ -1,0 +1,317 @@
+    <section class="chapter" id="review" data-title="自测与术语速查：把知识串起来">
+      <p class="chapter-label"><span class="num">08</span> 自测与速查</p>
+      <h2>合上书之前：<br>用十个问题检查自己</h2>
+      <p class="lede">能用自己的话回答，比记住名词更重要。先想一遍，再展开答案；如果卡住，回到对应章节看图和公式。</p>
+      <div class="qa">
+        <details>
+          <summary>1. 为什么 Attention 要除以 √dₖ？Mask 加在哪里？</summary>
+          <div class="answer"><p>Q 与 K 的分量独立、零均值、方差约 1 时，点积方差随维度 dₖ 增大。除以 √dₖ 把分数拉回稳定量级，避免 softmax 饱和、梯度变小。Mask 加在 softmax <strong>之前</strong>的分数矩阵上；因果 mask 把未来位置设为 −∞，softmax 后权重为 0。</p><p>权重由 Q–K 决定，输出是这些权重对 V 的加权和。多头则是把维度分成若干子空间并行算，再拼回并做输出投影。</p></div>
+        </details>
+        <details>
+          <summary>2. 一个 Transformer Block 里，Attention 与 FFN 各做什么？</summary>
+          <div class="answer"><p>Attention 是 token mixing：每个位置与其他位置交换信息，负责上下文与跨模态对齐。FFN 是 channel mixing：对每个 token 独立地升维、非线性、降维，消化刚取回的信息。两者都包着残差连接；Pre-Norm 是先归一化再进子层。</p><p>Attention 的主要 FLOPs 约为 8Nd² + 4N²d：投影项随 N 线性，分数与加权和项随 N 平方。当 N 远大于 d，长上下文的平方项成为主导。</p></div>
+        </details>
+        <details>
+          <summary>3. LLM 与 DiT 都在用 Transformer，它们最根本的区别是什么？</summary>
+          <div class="answer"><p>LLM 在离散 token 上做自回归 next-token prediction：输入序列、输出词表 logits、逐 token 采样，并用因果 mask 与 KV cache。DiT 在连续 latent 上做去噪：输入带噪 latent、时间步 t 与条件，输出与 latent 同形状的噪声或速度预测，再用 scheduler 更新，循环 N 步。</p><p>图上画 N 个 DiT 时，如果指采样过程，是<strong>同一个网络被调用 N 次</strong>；如果指网络深度，是一个 DiT 内部的 N 个 block。两者不能混。</p></div>
+        </details>
+        <details>
+          <summary>4. 文生视频的简化五步链路是什么？每一步解决什么？</summary>
+          <div class="answer"><p>① 文本编码器把提示词变成条件 token / 向量；② 从高斯噪声初始化视频 latent 并指定时间步 t；③ 单流 DiT 根据文本条件、t 与当前 latent 预测去噪方向，scheduler 迭代 N 步得到干净 latent；④ 去噪完成后由 VAE decoder 把 latent 解码成视频帧；⑤ 联合音视频模型再增加音频 latent、音频去噪与音频解码器。</p><p>CFG 在每一步比较有条件与无条件预测并外推，用两路前向提高提示词贴合度。1080p 的 Preview 还会先上采样低分辨率 latent，再交给独立 refiner 精修。</p></div>
+        </details>
+        <details>
+          <summary>5. MoE 为什么能减少每 token 计算，却不减少显存？MAGI-2 的 12 个头是什么？</summary>
+          <div class="answer"><p>MoE 用很多专家替代一个大 FFN，每个 token 只被路由到少数专家，所以激活参数少、每 token FLOPs 低；但所有专家权重通常都要存放或分片，显存占用并不会按激活比例下降。Preview 约 114B 总参数、6B 激活，路由专家占总参数约 95%。</p><p>12 个头是 MoE 的 <strong>latent 头</strong>：每个 token 的 3072 维表示拆成 12 × 256 维，每个头各自从 256 个专家中选 top-6，因此约激活 72 个路由专家，另有共享专家。它与 Attention 的 24 个 query / key / value 头完全不是一回事。</p></div>
+        </details>
+        <details>
+          <summary>6. 按头分片做专家并行，相比按单个专家分片有什么好处？</summary>
+          <div class="answer"><p>按头分片时，一个 token 的每个 256 维头只去拥有该头的固定设备，然后在那张卡上从 256 个本地专家中选 top-6。若 EP = 4，每张卡拥有 3 个头的全部专家。这样增加每个头的 top-k 主要增加本地专家计算，而不是让 token 被发往更多不同的设备；跨卡 all-to-all 的细粒度索引与通信更可控。</p><p>代价是每个头只能在该头所在设备上选专家，切分方式需要与模型结构和通信拓扑配合。</p></div>
+        </details>
+        <details>
+          <summary>7. FlashAttention 为什么省显存？它的时间复杂度和结果精度变了吗？</summary>
+          <div class="answer"><p>标准 Attention 会显式写出 N × N 的分数矩阵，乘以头数后在长序列上极大；FlashAttention 把 Q、K、V 分块放进 SRAM，边遍历边用在线 softmax 维护行最大值 m、指数和 ℓ、加权输出 O，只写出 N × d 的最终输出。它不把完整 N × N 矩阵写回 HBM，反向传播时重算中间块。</p><p>它的结果与标准精确注意力等价，时间仍是 O(N²d)，额外显存降为 O(N)。它解决的是 HBM 访存瓶颈，不是把平方复杂度变成线性。</p></div>
+        </details>
+        <details>
+          <summary>8. FlashAttention、稀疏注意力、线性注意力，三者怎么区分？</summary>
+          <div class="answer"><p>FlashAttention 是<strong>稠密精确</strong>注意力的 IO 优化；稀疏注意力只计算部分 query–key 对，真正减少位置对的工作量，例如滑动窗口、块稀疏、全局 + 局部、动态 top-k；线性注意力用核函数或递推改写 softmax，让序列维度的计算随 N 线性增长，是另一种形式或近似。三者可以组合，但不是同义词。</p><p>还要区分 MoE：它替换的是 FFN，不改变 Attention 的 N² 复杂度。</p></div>
+        </details>
+        <details>
+          <summary>9. MAGI-2 Preview 的主干、1080p refiner 与 MagiAttention 库，各用到什么注意力？</summary>
+          <div class="answer"><p>公开的 vLLM-Omni 分析指出：Preview 主 DiT 是 24 头、双向的<strong>稠密 full MHA</strong>，靠 FlashAttention 与 attention sink 修正来优化；1080p 精修交给约 6.7B 的 dense refiner，做 5 步，使用 <strong>block-window attention</strong> 控制高分辨率成本；MagiAttention 是支持灵活 mask、block-sparse / irregular 等能力的库，库支持稀疏不等于 Preview 主干默认启用稀疏。</p><p>因此技术表述必须带模块与版本。说“MAGI-2 全用稀疏注意力”或“FlashAttention 就是稀疏”都不准确。</p></div>
+        </details>
+        <details>
+          <summary>10. PD 分离与投机解码分别解决什么问题？它们适用于扩散视频模型吗？</summary>
+          <div class="answer"><p>PD 分离把自回归 LLM 的 Prefill（并行读提示词、算 KV cache，计算密集）与 Decode（逐 token 生成，受显存带宽限制）放到不同资源池，分别扩容并通过高速互联传 KV cache，避免互相干扰。投机解码让小模型先猜多个 token、大模型一次前向验证，按拒绝采样规则保持分布，从而加速自回归解码。</p><p>MAGI-2 Preview 的默认生成是扩散式多步去噪，不是逐 token 自回归，因此这两者不是它的默认机制。与投机解码目标类似的扩散加速是步数蒸馏、少步采样器、缓存与并行采样。</p></div>
+        </details>
+      </div>
+
+      <h3 class="mt-28">数字卡片：用一组数记住 Preview</h3>
+      <div class="facts" style="max-width:1000px;margin-top:16px">
+        <div class="fact"><b>114B / 6B</b><span>总参数 / 每 token 约激活参数</span></div>
+        <div class="fact"><b>40 层</b><span>主 DiT；2 层 dense 头尾 + 36 层 MoE</span></div>
+        <div class="fact"><b>24 头</b><span>Attention heads；每头 128 维，双向 full MHA</span></div>
+        <div class="fact"><b>12 × 256</b><span>MoE latent 头 × 每头维度；每头 top-6 / 256 专家</span></div>
+        <div class="fact"><b>100 步</b><span>Preview 标准去噪步数，未做步数蒸馏</span></div>
+        <div class="fact"><b>6.7B</b><span>1080p dense refiner 的约规模；5 步精修</span></div>
+      </div>
+
+      <h3 class="mt-28">术语速查</h3>
+      <dl class="terms">
+        <div><dt>Token</dt><dd>模型处理的基本单位。文本是子词 token，图像是 patch，视频是时空 latent 块，音频是音频帧或离散码；进入 Transformer 后都是向量。</dd></div>
+        <div><dt>Latent</dt><dd>VAE 等编码器压缩后的连续表示空间。DiT 通常在 latent 上做去噪，再由 VAE 解码回像素或波形。</dd></div>
+        <div><dt>VAE</dt><dd>变分自编码器。这里主要用其编码器把图像 / 视频压到 latent，用解码器把干净 latent 还原成画面；音频也可能有独立的 VAE / codec。</dd></div>
+        <div><dt>Patch</dt><dd>图像或视频被切出的局部小块，经线性投影或卷积变成 token。2D patch 管单帧，3D patch 同时覆盖空间与时间。</dd></div>
+        <div><dt>Self-Attention</dt><dd>Q、K、V 都来自同一输入序列的注意力。每个位置的输出是所有位置 V 的加权和，权重由 Q–K 相似度决定。</dd></div>
+        <div><dt>Causal Mask</dt><dd>把每个位置对未来的注意力分数设为 −∞，softmax 后权重为 0，使模型只能根据过去预测下一个 token。</dd></div>
+        <div><dt>KV Cache</dt><dd>自回归推理时缓存历史 token 每层的 key 与 value，生成新 token 时不必重算历史。显存随序列长度、层数、头数增长。</dd></div>
+        <div><dt>SwiGLU</dt><dd>带门控的前馈结构：SiLU(W_gate x) ⊙ W_up x 再经 W_down 降维；两条支路一条控制放行，一条提供内容。</dd></div>
+        <div><dt>DiT</dt><dd>Diffusion Transformer，用 Transformer 主干做扩散去噪。MMDiT 是多模态双流的一类实现；单流 DiT 把文本、视频、音频 token 拼进同一注意力序列。</dd></div>
+        <div><dt>CFG</dt><dd>Classifier-Free Guidance。每步同时算有条件与无条件预测，按 ε_uncond + s(ε_cond − ε_uncond) 外推，增强提示词控制；s 过大可能过饱和，且两路前向增加成本。</dd></div>
+        <div><dt>MoE</dt><dd>Mixture of Experts。用路由器为每个 token 选择少数 FFN 专家，使总参数大、激活参数小；所有专家权重仍需存放或分片，并可能带来通信与负载均衡问题。</dd></div>
+        <div><dt>Router / Top-k</dt><dd>路由器给专家打分，top-k 取分数最高的 k 个专家参与计算。k 远小于专家总数时产生激活稀疏性；门控权重通常由 softmax 得到。</dd></div>
+        <div><dt>mHC</dt><dd>流形约束超连接。MAGI-2 Preview 把残差扩成 4 条流，经 4 × 4 双随机混合矩阵重新组合；矩阵由 FP32 小投影与 20 次 Sinkhorn 迭代得到，用于稳定深层信息流。</dd></div>
+        <div><dt>Sinkhorn</dt><dd>交替归一化行与列，把非负矩阵迭代成双随机矩阵的算法。Preview 的 mHC 用 20 次迭代约束 4 × 4 混合矩阵。</dd></div>
+        <div><dt>算子融合</dt><dd>把相邻的逐元素或归约操作合并进一个 kernel，减少中间张量进出 HBM 和 kernel 启动。通常不减少 FLOPs，但能缓解 memory-bound。</dd></div>
+        <div><dt>FlashAttention</dt><dd>IO-aware 的精确注意力：分块 Q/K/V 进 SRAM，在线 softmax 增量更新，反向重算；避免物化完整 N × N 矩阵。时间 O(N²d)，额外显存 O(N)。</dd></div>
+        <div><dt>Online Softmax</dt><dd>逐块遍历分数时维护运行最大值 m、指数和 ℓ 与加权输出 O，遇到更大最大值就用 exp(m_old − m_new) 修正旧结果；遍历完等价于一次完整 softmax。</dd></div>
+        <div><dt>Attention Sink</dt><dd>一个可学习的额外 logit，相当于给 softmax 一个“不取真实 token”的虚拟去处。MAGI-2 Preview 每头有该参数，vLLM-Omni 用 FP32 log-sum-exp 修正纳入 FlashAttention。</dd></div>
+        <div><dt>Block-window Attention</dt><dd>按块与局部窗口组织注意力，只让 token 在窗口或选定块内互相看。规则块结构对 GPU 友好；Preview 的 1080p refiner 使用这种模式控制高分辨率成本。</dd></div>
+        <div><dt>Block-sparse</dt><dd>以块为单位保留或跳过注意力连接，块大小与 GPU tile 对齐。相对逐元素稀疏更易高效实现，但保留哪些块仍需静态模式或学习策略。</dd></div>
+        <div><dt>Sequence Parallelism</dt><dd>把序列维度切到多张卡。Ulysses 在 QKV 投影后用 all-to-all 转成按头切分，让各卡分别做注意力，再把输出转回序列分片。</dd></div>
+        <div><dt>Expert Parallelism</dt><dd>把 MoE 专家放到不同设备，按路由结果用 all-to-all 分发 token 的隐藏状态，算完再合并。通信与负载不均通常是主要瓶颈。</dd></div>
+        <div><dt>All-to-All</dt><dd>集合通信原语：每张卡向其他每张卡发送各自不同的数据。MoE 的 token dispatch / combine 与 Ulysses 的序列—头转换都常用到它。</dd></div>
+        <div><dt>PD 分离</dt><dd>Prefill 与 Decode 分离部署。Prefill 算提示词与 KV cache、偏计算密集；Decode 逐 token 生成、偏显存带宽。适用于自回归 LLM 服务，不是扩散视频模型的默认路径。</dd></div>
+        <div><dt>投机解码</dt><dd>小模型先猜多个 token，大模型一次并行验证并按拒绝采样规则接受；在合适条件下保持目标分布并加速自回归解码。扩散模型对应的是少步采样 / 蒸馏等思路。</dd></div>
+        <div><dt>Roofline</dt><dd>用算术强度（每字节访存对应的 FLOPs）判断 kernel 是受计算峰值限制还是受显存带宽限制的简化模型，帮助决定该优化计算还是优化访存。</dd></div>
+      </dl>
+
+      <h3 class="mt-28">参考资料与延伸阅读</h3>
+      <p class="small">本站是可离线阅读的学习笔记；以下链接仅作为出处与继续阅读的入口，不是页面运行所依赖的资源。</p>
+      <ol class="refs">
+        <li id="ref-sand"><a href="https://sand.ai/blog/magi-2-preview" target="_blank" rel="noopener">Sand AI · MAGI-2 Preview 官方介绍</a> — 模型目标、能力展示与发布信息。</li>
+        <li id="ref-vllm"><a href="https://vllm.ai/blog/2026-10-12-magi2-preview-musa" target="_blank" rel="noopener">vLLM-Omni · MAGI-2 Preview on vLLM-Omni: Bringing a 114B Audio-Video MoE DiT to Moore Threads MUSA with torchada</a> — 本文关于 Preview 单流 DiT、MoE 路由、mHC、attention sink、1080p refiner 与并行实测的主要技术出处。</li>
+        <li id="ref-magi-attn"><a href="https://github.com/SandAI-org/MagiAttention" target="_blank" rel="noopener">SandAI-org / MagiAttention</a> — 灵活分布式注意力库，了解 Flexible Flash Attention、mask 与负载均衡能力。</li>
+        <li id="ref-repo"><a href="https://github.com/SandAI-org/MAGI-2-preview" target="_blank" rel="noopener">SandAI-org / MAGI-2-preview</a> — 官方开源仓库与模型卡入口。</li>
+        <li id="ref-attention"><a href="https://arxiv.org/abs/1706.03762" target="_blank" rel="noopener">Vaswani et al. · Attention Is All You Need</a> — Transformer、缩放点积注意力与多头注意力的原始论文（2017）。</li>
+        <li id="ref-flash"><a href="https://arxiv.org/abs/2205.14135" target="_blank" rel="noopener">Dao et al. · FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness</a> — 分块、在线 softmax 与 IO 感知的原始工作（2022）。</li>
+        <li id="ref-dit"><a href="https://arxiv.org/abs/2212.09748" target="_blank" rel="noopener">Peebles &amp; Xie · Scalable Diffusion Models with Transformers</a> — DiT 架构论文（2022）。</li>
+        <li id="ref-sd3"><a href="https://arxiv.org/abs/2403.03206" target="_blank" rel="noopener">Esser et al. · Scaling Rectified Flow Transformers for High-Resolution Image Synthesis</a> — MMDiT 与 rectified flow 的代表工作（2024）。</li>
+      </ol>
+      <p class="small">说明：第 05–07 章中带“Preview”标签的数字与模块归属来自公开技术分析；第 05 章的 PD 分离、投机解码、第 06–07 章的稀疏模式分类是基础概念补充，不表示 Preview 默认启用了这些机制。技术快速演进，阅读时请以对应版本的一手资料为准。</p>
+
+      <div class="end-card mt-28">
+        <div>
+          <span class="card-kicker">Next stop</span>
+          <h2>看懂之后，去跑一遍。</h2>
+          <p>旧版《MAGI-2 部署实测》记录了从环境、权重到生成的第一手记录；这份学习 Wiki 负责把“为什么”讲清楚。</p>
+        </div>
+        <a class="btn primary" href="deploy/">进入部署实测 <span aria-hidden="true">↗</span></a>
+      </div>
+      <footer class="footer">
+        <span>© 2026 why · 用好奇心与耐心写成</span>
+        <span><a href="https://github.com/Whys12312313/magi-wiki" target="_blank" rel="noopener">GitHub 仓库</a> · <a href="#top">回到顶部 ↑</a></span>
+      </footer>
+    </section>
+  </main>
+</div>
+<div class="search-layer" id="searchLayer" role="dialog" aria-modal="true" aria-label="站内搜索" aria-hidden="true">
+  <div class="search-panel">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+      <input id="searchInput" type="search" placeholder="搜索章节、术语或关键词…" autocomplete="off" spellcheck="false" aria-label="搜索关键词">
+      <button class="search-close" id="searchClose" type="button">ESC</button>
+    </div>
+    <div class="search-results" id="searchResults" aria-live="polite"></div>
+  </div>
+</div>
+<script>
+(function () {
+  'use strict';
+  var doc = document;
+  var root = doc.documentElement;
+  var body = doc.body;
+  var progress = doc.getElementById('progress');
+  var navLinks = Array.prototype.slice.call(doc.querySelectorAll('.side-nav a'));
+  var sections = navLinks.map(function (a) { return doc.querySelector(a.getAttribute('href')); }).filter(Boolean);
+  var menuToggle = doc.getElementById('menuToggle');
+  var scrim = doc.getElementById('scrim');
+  var searchLayer = doc.getElementById('searchLayer');
+  var searchOpen = doc.getElementById('searchOpen');
+  var searchClose = doc.getElementById('searchClose');
+  var searchInput = doc.getElementById('searchInput');
+  var searchResults = doc.getElementById('searchResults');
+  var index = [];
+
+  // Reading progress + active table-of-contents item.
+  var ticking = false;
+  function onScroll() {
+    if (ticking) return;
+    ticking = true;
+    window.requestAnimationFrame(function () {
+      var max = root.scrollHeight - window.innerHeight;
+      var ratio = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+      if (progress) progress.style.width = (ratio * 100).toFixed(2) + '%';
+      var current = sections[0];
+      for (var i = 0; i < sections.length; i++) {
+        if (sections[i].getBoundingClientRect().top <= 160) current = sections[i];
+      }
+      navLinks.forEach(function (a) {
+        a.classList.toggle('active', current && a.getAttribute('href') === '#' + current.id);
+      });
+      ticking = false;
+    });
+  }
+  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', onScroll, { passive: true });
+  onScroll();
+
+  // Mobile navigation drawer.
+  function closeMenu() {
+    body.classList.remove('nav-open');
+    if (menuToggle) menuToggle.setAttribute('aria-expanded', 'false');
+  }
+  if (menuToggle) {
+    menuToggle.addEventListener('click', function () {
+      var open = body.classList.toggle('nav-open');
+      menuToggle.setAttribute('aria-expanded', String(open));
+    });
+  }
+  if (scrim) scrim.addEventListener('click', closeMenu);
+  navLinks.forEach(function (a) { a.addEventListener('click', closeMenu); });
+
+  // Build a small in-page search index from the chapter sections.
+  doc.querySelectorAll('main section.chapter').forEach(function (sec) {
+    var titleEl = sec.querySelector('h2');
+    var text = (sec.textContent || '').replace(/\s+/g, ' ').trim();
+    index.push({
+      id: sec.id,
+      title: sec.getAttribute('data-title') || (titleEl ? titleEl.textContent.replace(/\s+/g, ' ').trim() : sec.id),
+      heading: titleEl ? titleEl.textContent.replace(/\s+/g, ' ').trim() : '',
+      text: text.toLowerCase(),
+      raw: text
+    });
+  });
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+  function snippet(item, tokens) {
+    var lower = item.raw.toLowerCase();
+    var pos = -1;
+    for (var i = 0; i < tokens.length; i++) {
+      var p = lower.indexOf(tokens[i]);
+      if (p !== -1 && (pos === -1 || p < pos)) pos = p;
+    }
+    if (pos === -1) pos = 0;
+    var start = Math.max(0, pos - 34);
+    var end = Math.min(item.raw.length, pos + 104);
+    return (start > 0 ? '…' : '') + item.raw.slice(start, end) + (end < item.raw.length ? '…' : '');
+  }
+  function renderSearch() {
+    var query = (searchInput.value || '').trim().toLowerCase();
+    searchResults.innerHTML = '';
+    if (!query) {
+      var hint = doc.createElement('p');
+      hint.className = 'search-hint';
+      hint.textContent = '输入关键词，例如：Attention、MoE、FlashAttention、PD 分离、稀疏注意力。';
+      searchResults.appendChild(hint);
+      return;
+    }
+    var tokens = query.split(/\s+/).filter(Boolean);
+    var hits = index.filter(function (item) {
+      var haystack = (item.title + ' ' + item.heading + ' ' + item.text).toLowerCase();
+      return tokens.every(function (t) { return haystack.indexOf(t) !== -1; });
+    }).slice(0, 10);
+    if (!hits.length) {
+      var none = doc.createElement('p');
+      none.className = 'no-result';
+      none.textContent = '没有找到“' + query + '”。试试更短的关键词，或翻翻目录。';
+      searchResults.appendChild(none);
+      return;
+    }
+    var meta = doc.createElement('p');
+    meta.className = 'search-hint';
+    meta.textContent = '找到 ' + hits.length + ' 个相关章节 · 点击跳转';
+    searchResults.appendChild(meta);
+    hits.forEach(function (item) {
+      var a = doc.createElement('a');
+      a.className = 'search-result';
+      a.href = '#' + item.id;
+      var b = doc.createElement('b');
+      b.textContent = item.title;
+      var small = doc.createElement('small');
+      small.textContent = snippet(item, tokens);
+      a.appendChild(b);
+      a.appendChild(small);
+      a.addEventListener('click', closeSearch);
+      searchResults.appendChild(a);
+    });
+  }
+  function openSearch() {
+    if (!searchLayer) return;
+    searchLayer.classList.add('open');
+    searchLayer.setAttribute('aria-hidden', 'false');
+    body.style.overflow = 'hidden';
+    closeMenu();
+    window.setTimeout(function () { searchInput.focus(); searchInput.select(); }, 30);
+  }
+  function closeSearch() {
+    if (!searchLayer) return;
+    searchLayer.classList.remove('open');
+    searchLayer.setAttribute('aria-hidden', 'true');
+    body.style.overflow = '';
+  }
+  if (searchOpen) searchOpen.addEventListener('click', openSearch);
+  if (searchClose) searchClose.addEventListener('click', closeSearch);
+  if (searchInput) searchInput.addEventListener('input', renderSearch);
+  if (searchLayer) searchLayer.addEventListener('click', function (e) { if (e.target === searchLayer) closeSearch(); });
+  doc.addEventListener('keydown', function (e) {
+    var target = e.target;
+    var typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+    if (e.key === 'Escape') {
+      if (searchLayer && searchLayer.classList.contains('open')) { e.preventDefault(); closeSearch(); }
+      closeMenu();
+    } else if ((e.key === '/' && !typing) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) {
+      e.preventDefault();
+      if (searchLayer && searchLayer.classList.contains('open')) closeSearch(); else openSearch();
+    }
+  });
+
+  // Copy code buttons with a graceful fallback for file:// contexts.
+  doc.querySelectorAll('.code .copy').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var pre = btn.closest('.code').querySelector('pre');
+      var text = pre ? pre.innerText : '';
+      var done = function () {
+        var old = btn.textContent;
+        btn.textContent = '已复制';
+        window.setTimeout(function () { btn.textContent = old; }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(function () { fallbackCopy(text, btn); });
+      } else { fallbackCopy(text, btn); }
+    });
+  });
+  function fallbackCopy(text, btn) {
+    try {
+      var ta = doc.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      doc.body.appendChild(ta);
+      ta.select();
+      var ok = doc.execCommand('copy');
+      doc.body.removeChild(ta);
+      if (ok) {
+        var old = btn.textContent;
+        btn.textContent = '已复制';
+        window.setTimeout(function () { btn.textContent = old; }, 1600);
+      } else { btn.textContent = '请手动复制'; }
+    } catch (err) { btn.textContent = '请手动复制'; }
+  }
+})();
+</script>
+</body>
+</html>

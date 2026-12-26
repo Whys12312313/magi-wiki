@@ -1,0 +1,118 @@
+    <section class="chapter" id="magi" data-title="MAGI-2 的性能优化：少算、少搬、少等">
+      <p class="chapter-label"><span class="num">05</span> 性能优化</p>
+      <h2>MAGI-2 的性能优化：<br>少算、少搬、少等</h2>
+      <p class="lede">大模型慢，不一定是 FLOPs 不够快。显存带宽、kernel 启动、跨卡通信、负载不均，任何一项都可能让 GPU 闲着。优化就是先找到瓶颈，再让计算、数据和通信各就各位。</p>
+      <div class="grid-3">
+        <div class="card"><span class="card-kicker">COMPUTE</span><h3>算得少</h3><p>MoE 让每个 token 只激活一小部分参数；稀疏注意力减少需要计算的位置对；步数蒸馏减少采样循环次数。</p></div>
+        <div class="card"><span class="card-kicker">MEMORY</span><h3>搬得少</h3><p>算子融合减少中间结果进出 HBM；FlashAttention 不把 N × N 分数矩阵完整落盘；低精度降低读写字节数。</p></div>
+        <div class="card warm"><span class="card-kicker">PARALLEL</span><h3>等得少</h3><p>序列并行切分长序列，CFG 并行拆开两路条件预测，专家并行分摊大专家池，并让通信与计算重叠。</p></div>
+      </div>
+      <div class="diagram">
+        <p class="diagram-label">先问瓶颈在哪：一个简化的 Roofline 视角</p>
+        <div class="flow">
+          <div class="node"><b>算术强度低</b><small>FLOP / 读写字节约</small></div><span class="arrow">→</span>
+          <div class="node warm"><b>Memory-bound</b><small>等数据从 HBM 来</small></div><span class="arrow">→</span>
+          <div class="node"><b>融合 / 分块 / 重计算</b><small>减少访存，提高片上复用</small></div>
+        </div>
+        <div class="flow" style="margin-top:12px">
+          <div class="node"><b>算术强度高</b><small>大矩阵乘为主</small></div><span class="arrow">→</span>
+          <div class="node green"><b>Compute-bound</b><small>等 Tensor Core 算完</small></div><span class="arrow">→</span>
+          <div class="node"><b>更高效的 GEMM / 低精度</b><small>提高峰值利用率</small></div>
+        </div>
+        <p class="flow-caption">算术强度是每读写 1 字节数据做了多少 FLOPs。Attention 里的大矩阵乘通常计算密集；逐元素操作、归一化、激活、残差相加则往往受显存带宽限制。把一连串逐元素操作合成一个 kernel，能少读少写中间张量。</p>
+      </div>
+      <h3>1 · 算子融合：把“多趟搬运”变成“一次做完”</h3>
+      <div class="prose">
+        <p>在没有融合的框架里，<code>LayerNorm → QKV 投影 → 缩放 → mask → softmax → 乘 V</code> 每一步都可能启动一个 kernel，并把结果写回 HBM，下一步再读出来。对 GPU 来说，kernel 启动与显存往返都可能比实际算术更耗时。</p>
+        <p><strong>融合</strong>是把相邻的逐元素操作放进同一个 kernel：输入只读一次，中间结果留在寄存器或 SRAM，最后写一次输出。例如把 SwiGLU 的 <code>SiLU(gate) × up</code> 与前后投影整合、把 RMSNorm 与后续 GEMM 的读取融合、在 FlashAttention 内部一次完成缩放、mask、softmax 与加权求和。它通常不减少数学上的 FLOPs，却显著减少 HBM 流量和 kernel 开销。</p>
+      </div>
+      <div class="callout">
+        <span class="callout-label">融合 ≠ 降低计算复杂度</span>
+        <p>融合算子改变的是<strong>数据怎么在芯片上流动</strong>，不是把 O(N²) 的数学计算变成 O(N)。要真正少算，需要 MoE、稀疏注意力、更少采样步数等结构或算法层面的改变。</p>
+      </div>
+      <h3>2 · MoE：参数很多，但每个 token 只叫醒一部分专家</h3>
+      <p class="small">Dense FFN 对每个 token 都经过同一个大前馈网络。MoE（Mixture of Experts）把一个 FFN 换成很多个较小的 FFN 专家，再由路由器为每个 token 选择少数几个专家。参数量决定模型能装下多少知识，激活参数量更直接影响每 token 的计算成本。</p>
+      <div class="diagram">
+        <p class="diagram-label">MoE FFN · 一个 token 的旅程</p>
+        <div class="flow">
+          <div class="node"><b>token 向量 x</b><small>d 维</small></div><span class="arrow">→</span>
+          <div class="node green"><b>Router / gate</b><small>给每个专家打分</small></div><span class="arrow">→</span>
+          <div class="node warm"><b>Top-k 专家</b><small>例如 k = 6</small></div><span class="arrow">→</span>
+          <div class="node"><b>各专家 FFN</b><small>算完再按权重相加</small></div><span class="arrow">→</span>
+          <div class="node dark"><b>+ 共享专家输出</b><small>汇入残差流</small></div>
+        </div>
+        <p class="flow-caption">稀疏 MoE 的核心：总专家池很大，但每个 token 只走其中少数路径。路由器通常是可学习的线性层加 softmax；如果每个 token 固定选 top-k，k 远小于专家总数，就得到激活稀疏性。</p>
+      </div>
+      <div class="grid-2">
+        <div class="card"><span class="card-kicker">PARAMETER COUNT</span><h3>总参数 vs 激活参数</h3><p>总参数是所有专家、共享权重与注意力的和；激活参数是处理一个 token 时真正参与计算的参数量。MoE 让前者远大于后者，从而以较低每 token FLOPs 获得更大的模型容量。</p></div>
+        <div class="card warm"><span class="card-kicker">THE CATCH</span><h3>省计算，不省显存</h3><p>所有专家通常都得加载到显存或可分片存放，所以 MoE 节省 FLOPs，却不一定节省显存容量；而且路由不均、跨卡分发和合并都有通信开销。</p></div>
+      </div>
+      <div class="spotlight">
+        <div class="spot-head"><span class="card-kicker">Zoom in</span><span class="tag green">MAGI-2 Preview</span><span class="tag">多头潜在 MoE</span></div>
+        <h3>MAGI-2 的 12 个头，是 MoE 的“头”，不是注意力的头</h3>
+        <p>Preview 的主干宽 3072，40 层里中间 36 层使用 MoE。每个 token 的 3072 维表示被拆成 <strong>12 个 256 维的 latent 头</strong>。每个头各自维护 256 个专家，并独立为自己的这 256 维挑 top-6；所以一个 token 约激活 12 × 6 = 72 个路由专家。每个专家内部是 256 → 1280 → 256 的 SwiGLU 结构。</p>
+        <p>除了路由专家，还有 <strong>1 个共享专家</strong>始终参与，以及按模态区分的共享专家（文本、视频、音频各一个），让通用知识与模态特有知识都有稳定通道。这样拆的好处是：路由粒度更细，不同 latent 子空间可以按自己的需要选择专家；代价是路由器更多、索引更复杂，对分布式实现要求更高。</p>
+        <div class="facts">
+          <div class="fact"><b>12 × 256</b><span>每个 token 的隐藏表示拆成 12 个 latent 头，每头 256 维</span></div>
+          <div class="fact"><b>Top-6 / 头</b><span>每个头从自己的 256 个专家中选 6 个，共约 72 个路由专家</span></div>
+          <div class="fact"><b>≈ 95%</b><span>路由专家占 Preview 总参数的大头；总参数 114B，激活约 6B</span></div>
+        </div>
+        <p class="small mb-0">注意区分：第 01 章的“24 个注意力头”指 MHA 的 query / key / value 子空间；这里的“12 个头”指 MoE 路由时切分隐藏维度的单位。它们数字不同，职责也不同。</p>
+      </div>
+      <div class="formula">
+        y <span class="op">=</span> Σ<sub>i∈TopK</sub> g<sub>i</sub>(x) · E<sub>i</sub>(x) <span class="op">+</span> y<sub>shared</sub>
+        <small>每个专家只处理被选中的 token；门控权重 gᵢ 通常来自 router 的 softmax。真实实现还会做权重归一化、负载均衡和精度控制。</small>
+      </div>
+      <h3>3 · 专家并行：把 3072 个专家放到多张卡上</h3>
+      <div class="prose">
+        <p>模型太大，单卡放不下；就算放得下，也希望多卡同时算。MoE 提供了天然的切分维度：不同专家可以在不同设备上。<strong>专家并行（EP）</strong>把专家池分片，每个 token 的路由结果决定它要被发到哪些设备上计算，算完再把结果发回来。这需要 all-to-all 通信。</p>
+        <p>Preview 的 <strong>head-sharded expert parallelism</strong> 按 latent 头切分：若 EP = 4，每张卡拥有 12 / 4 = 3 个头的全部 256 个专家。一个 token 的每个 256 维头只需要被发到拥有该头的那张卡，在那张卡上选 top-6 并算完。相对于把每个专家单独分片、token 要发给 72 个不同位置，这种切法让每个头内部的 top-k 选择留在本地，减少了细粒度通信和索引开销。</p>
+      </div>
+      <div class="callout warm">
+        <span class="callout-label">为什么说它“通算友好”</span>
+        <p>如果每张卡只存少量专家，一个 token 激活的专家越多，需要跨卡发送的目的地就越多。按头分片后，每个 token 的每个头只需去一个固定目的地；top-k 从 6 变成 8，也主要只增加目的卡上的本地计算，而不是成比例增加跨卡通信。这就是算法结构与硬件通信拓扑一起设计的意义。</p>
+      </div>
+      <h3>4 · mHC 残差：四条信息流，动态混合</h3>
+      <div class="prose">
+        <p>普通 Transformer 每个子层有一条宽度 d 的残差流。MAGI-2 Preview 使用 <strong>mHC（manifold-constrained hyper-connections，流形约束超连接）</strong>：残差被扩成 4 条并行流，总宽度 4 × 3072 = 12288。每个子层更新其中信息后，再把这 4 条流按一个 4 × 4 的混合矩阵重新组合，使不同流之间可以交换内容。</p>
+        <p>这个混合矩阵不是任意学出来的：它由一个小型 FP32 投影生成 logits，再经过 <strong>20 次 Sinkhorn 迭代</strong>归一化成近似双随机的矩阵（每行、每列和接近 1，元素非负）。约束它保持双随机，有助于深层堆叠时稳定信息与梯度流动；在推理实现里，这种小矩阵的迭代也适合与前后残差操作融合，避免单独启动多个细碎 kernel。</p>
+      </div>
+      <div class="formula">
+        4 streams <span class="op">×</span> 3072 = 12288 &nbsp;&nbsp;→&nbsp;&nbsp; 4 × 4 mixing matrix &nbsp;&nbsp;→&nbsp;&nbsp; 20 × Sinkhorn
+        <small>直觉：不是只把一份残差往后传，而是让四条信息流在每层重新分配、彼此借用。mHC 是残差连接设计，不是 MoE 路由。</small>
+      </div>
+      <h3>5 · 把长序列与两路 CFG 摊开：SP 与 CFG Parallel</h3>
+      <div class="grid-2">
+        <div class="card"><span class="card-kicker">SEQUENCE PARALLEL</span><h3>序列并行：切 token 维</h3><p>视频序列很长，单卡放不下。Ulysses 一类方法把序列维度切到多张卡，在 QKV 投影后通过 all-to-all 转成按头切分，让各卡分别算注意力，再把输出转回序列分片。Attention 的 N² 成本被多卡分摊。</p></div>
+        <div class="card"><span class="card-kicker">CFG PARALLEL</span><h3>条件并行：拆开两次预测</h3><p>CFG 每一步要算有条件与无条件两路。CFG 并行把两路放到不同设备同时算，再同步结果；它提高吞吐、降低每步墙钟时间，但不会减少总计算量，且需要额外通信。</p></div>
+      </div>
+      <div class="callout">
+        <span class="callout-label">一个带边界的实测数字</span>
+        <p>vLLM-Omni 的技术报告称，在 8 张摩尔线程 MTT S5000、272p、100 步、静态图与完整并行栈（SP = 8、CFG = 1、EP = 4）的特定配置下，一步约 <strong>565 ms</strong>。这用于说明优化栈能让 114B 视频 DiT 在国产 GPU 上运行，不是所有分辨率、步数或硬件上的通用性能承诺。<a class="cite" href="#ref-vllm">[2]</a></p>
+      </div>
+      <h3>6 · 容易一起被问到的两个推理术语</h3>
+      <div class="compare">
+        <div class="side">
+          <h3><span class="tag green">LLM Serving</span> PD 分离</h3>
+          <ul>
+            <li><strong>P = Prefill</strong>：并行处理整个提示词，算力密集，生成每层 KV cache。</li>
+            <li><strong>D = Decode</strong>：逐 token 生成，每步只算新 token 的注意力，受显存带宽限制，KV cache 越读越大。</li>
+            <li>把 Prefill 与 Decode 放到不同 GPU 池，各自按负载扩容；KV cache 通过高速互联传给 Decode 池。</li>
+            <li>目的是避免长提示词阻塞在线解码，并分别优化两种瓶颈。自回归视频 DiT 不是逐 token decode，不能直接套用这套分工。</li>
+          </ul>
+        </div>
+        <div class="side">
+          <h3><span class="tag warm">LLM Decoding</span> 投机解码</h3>
+          <ul>
+            <li>一个便宜的小模型先连续猜 γ 个 token；大模型一次前向并行验证所有猜测。</li>
+            <li>从前往后接受匹配的猜测；第一个不匹配处用大模型分布重新采样，再继续循环。</li>
+            <li>正确的接受规则能保持与目标模型相同的输出分布，速度来自一次前向验证多个 token。</li>
+            <li>它主要加速自回归解码。MAGI-2 Preview 的标准路径是 100 步扩散去噪，并没有默认用投机解码；对应的加速思路是步数蒸馏、少步采样器或缓存。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="callout warm">
+        <span class="callout-label">四个词，四件不同的事</span>
+        <p><strong>MoE</strong> 省 FFN 的激活计算；<strong>FlashAttention</strong> 省注意力对显存的读写；<strong>稀疏注意力</strong> 直接省位置对的计算；<strong>算子融合</strong> 省 kernel 启动与中间结果往返。它们可以叠加，但不能互相替代。</p>
+      </div>
+    </section>

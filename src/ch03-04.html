@@ -1,0 +1,100 @@
+    <section class="chapter" id="llm-dit" data-title="LLM 与 DiT：同一个主干，两种生成范式">
+      <p class="chapter-label"><span class="num">03</span> 大模型结构</p>
+      <h2>LLM 与 DiT：<br>同一个 Transformer，两种生成目标</h2>
+      <p class="lede">LLM 在离散词表上预测下一个 token；DiT 在连续 latent 上预测怎样去掉噪声。主干都靠 Attention + FFN，区别主要在输入表示、输出头、训练目标和推理循环。</p>
+      <div class="grid-2">
+        <div class="card"><span class="card-kicker">AUTOREGRESSIVE · LLM</span><h3>一次只生成一个 token</h3><p>文本 → tokenizer → 离散 token ID → embedding → N 个 causal Transformer Block → 词表 logits → 采样下一个 token，再把它接回输入。</p></div>
+        <div class="card"><span class="card-kicker">DIFFUSION · DiT</span><h3>一次预测整个 latent 的去噪方向</h3><p>噪声 latent + 条件（文本、时间步等）→ N 个 DiT Block → 与 latent 同形状的噪声 / 速度预测 → scheduler 更新 latent，重复若干步。</p></div>
+      </div>
+      <div class="diagram">
+        <p class="diagram-label">LLM · 自回归生成</p>
+        <div class="flow">
+          <div class="node"><b>文本</b><small>prompt</small></div><span class="arrow">→</span>
+          <div class="node"><b>Tokenizer</b><small>token IDs</small></div><span class="arrow">→</span>
+          <div class="node"><b>Embedding</b><small>N × d</small></div><span class="arrow">→</span>
+          <div class="node green"><b>N × Block</b><small>causal attention</small></div><span class="arrow">→</span>
+          <div class="node"><b>LM Head</b><small>词表 logits</small></div><span class="arrow">→</span>
+          <div class="node dark"><b>下一个 token</b><small>采样并循环</small></div>
+        </div>
+        <p class="flow-caption">推理时通常缓存每层的 K、V，避免为新 token 重算历史部分；这就是 KV cache。它让每一步计算便宜，但显存随上下文长度增长。</p>
+      </div>
+      <div class="diagram">
+        <p class="diagram-label">DiT · 条件去噪</p>
+        <div class="flow">
+          <div class="node"><b>噪声 latent</b><small>形状同数据</small></div><span class="arrow">+</span>
+          <div class="node"><b>时间步 t</b><small>嵌入 / 编码</small></div><span class="arrow">+</span>
+          <div class="node"><b>文本条件</b><small>token 或向量</small></div><span class="arrow">→</span>
+          <div class="node green"><b>DiT Blocks</b><small>N 层，反复调用</small></div><span class="arrow">→</span>
+          <div class="node dark"><b>预测噪声 / 速度</b><small>与 latent 同形</small></div>
+        </div>
+        <p class="flow-caption">不同的 DiT 把条件注入方式做得不一样：有的用交叉注意力，有的用 adaLN 调制度，有的把文本、图像、视频 token 直接拼成一个序列。MMDiT 指多模态双流结构，例如文本与图像在若干层保持各自权重但做联合注意力；单流结构则共享同一套主干权重。</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>对比维度</th><th>Decoder-only LLM</th><th>DiT / 扩散 Transformer</th></tr></thead>
+          <tbody>
+            <tr><td>数据形态</td><td>离散 token 序列</td><td>连续 latent patch / 时空 token，常附带文本或音频条件</td></tr>
+            <tr><td>注意力方向</td><td>通常因果 mask，只能看过去</td><td>通常双向；视频模型也可能采用分块因果，取决于目标</td></tr>
+            <tr><td>输出了什么</td><td>每个位置一组词表 logits</td><td>与输入 latent 同形状的噪声、速度或干净样本预测</td></tr>
+            <tr><td>训练目标</td><td>Next-token prediction（交叉熵）</td><td>去噪 / 流匹配等回归目标，学从噪声回到数据的变换</td></tr>
+            <tr><td>推理循环</td><td>逐 token 自回归，配合 KV cache</td><td>同一个网络被调用 N 次，每步用 scheduler 更新 latent</td></tr>
+            <tr><td>典型控制条件</td><td>提示词、系统指令、对话历史</td><td>文本编码、时间步、分辨率、首帧、音频条件等</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout warm">
+        <span class="callout-label">术语别混</span>
+        <p><strong>DiT</strong> 是“用 Transformer 做扩散生成”的架构家族；<strong>MMDiT</strong> 是多模态双流的一种实现；<strong>单流 DiT</strong> 则把多种模态拼进同一个注意力序列、共享主干。MAGI-2 Preview 属于单流 DiT：文本、视频、音频 token 在同一个 self-attention 序列里持续交换信息。<a class="cite" href="#ref-vllm">[2]</a></p>
+      </div>
+    </section>
+
+    <section class="chapter" id="pipeline" data-title="文生视频的完整链路：从文本到画面">
+      <p class="chapter-label"><span class="num">04</span> 文生图 / 文生视频</p>
+      <h2>从一句提示词，<br>到一段会动的画面</h2>
+      <p class="lede">先记住简化的五步链路：文本编码 → 初始化噪声 → DiT 迭代去噪 → VAE 解码 → 画面。真实系统会在每一步加入更多条件、并行与工程细节，但骨架不变。</p>
+      <div class="diagram">
+        <p class="diagram-label">Text-to-Video · 简化推理链路</p>
+        <div class="flow centered">
+          <div class="node"><b>提示词</b><small>prompt</small></div><span class="arrow">→</span>
+          <div class="node green"><b>文本编码器</b><small>Qwen / T5 等</small></div><span class="arrow">→</span>
+          <div class="node"><b>条件 token</b><small>文本语义</small></div><span class="arrow">→</span>
+          <div class="node"><b>带噪 latent + t</b><small>随机初始化</small></div><span class="arrow">→</span>
+          <div class="node dark"><b>DiT × N 步</b><small>预测去噪方向</small></div><span class="arrow">→</span>
+          <div class="node warm"><b>干净 latent</b><small>x₀</small></div><span class="arrow">→</span>
+          <div class="node green"><b>VAE Decoder</b><small>还原像素</small></div><span class="arrow">→</span>
+          <div class="node"><b>视频帧</b><small>H × W × T</small></div>
+        </div>
+        <p class="flow-caption">图中的 Qwen / T5 是文本编码器的不同选择，不是每个模型都把两者串起来。文生视频还要对帧间做时间维压缩与建模；联合音视频模型会再增加音频 token 和音频解码器。</p>
+      </div>
+      <ol class="steps">
+        <li><div><h4>先把文字变成条件</h4><p>文本编码器把提示词变成 token 向量。它们可以拼进 DiT 的序列（单流 / 联合注意力），也可以通过交叉注意力或调制向量注入。文本编码器通常冻结，DiT 学的是“怎样根据这些语义条件生成画面”。</p></div></li>
+        <li><div><h4>在 latent 空间里加噪</h4><p>VAE 先把图像 / 视频压到更小的 latent 空间。推理时从高斯噪声 latent 开始，指定一个很大的时间步 t。这样需要 DiT 处理的分辨率与 token 数大幅下降，而不是直接在百万像素上跑注意力。</p></div></li>
+        <li><div><h4>DiT 反复预测去噪方向</h4><p>每一步把当前带噪 latent、时间步 t 和文本条件送入 DiT。网络输出噪声 ε、速度 v 或其他等价参数化；scheduler 根据预测把 latent 往更干净的方向推进一步。N 步之后得到 x₀。</p></div></li>
+        <li><div><h4>CFG：更强地跟随提示词</h4><p>Classifier-Free Guidance 同时算一次有条件预测和一次无条件预测，再把二者外推：<code>ε̂ = ε_uncond + s · (ε_cond − ε_uncond)</code>。s 越大通常越贴合提示词，但过大可能过饱和、多样性下降，而且多算一路会增加成本。</p></div></li>
+        <li><div><h4>VAE 解码回像素</h4><p>去噪完成后，VAE decoder 把干净的 latent 还原成视频帧。视频 VAE 往往带时间维压缩，所以解码输出是若干帧；音频模型另有音频 VAE / codec 解码器。</p></div></li>
+      </ol>
+      <div class="grid-2">
+        <div class="card"><span class="card-kicker">WHY LATENT</span><h3>为什么不在像素上直接生成？</h3><p>一张 512 × 512 的 RGB 图有约 78 万个数值；若 VAE 做 8 倍空间压缩，latent 只有 64 × 64 个位置。视频再加时间压缩，token 数会少更多。压缩空间让 Transformer 的 N² 注意力更可行。</p></div>
+        <div class="card"><span class="card-kicker">WHAT IS LEARNED</span><h3>扩散模型到底学了什么？</h3><p>训练时给干净样本加不同强度的噪声，让网络学会从带噪样本恢复干净样本（或预测噪声 / 速度）。推理时就从纯噪声出发，沿学到的方向一小步一小步走回去。</p></div>
+      </div>
+      <div class="callout">
+        <span class="callout-label">别把 N 步当成 N 个模型</span>
+        <p>一次生成里，每一步都调用<strong>同一个 DiT</strong>（权重共享），只是输入的带噪 latent 和时间步 t 不同。图上写“N 个 MMDiT”时，如果指的是去噪循环，那是同一网络被调用 N 次；如果指网络深度，那是一个 DiT 内部堆叠的多个 block。两者不是一回事。</p>
+      </div>
+      <div class="spotlight">
+        <div class="spot-head"><span class="card-kicker">Zoom in</span><span class="tag green">MAGI-2 Preview</span><span class="tag">公开资料整理</span></div>
+        <h3>把镜头拉近：真实模型比简图多了什么？</h3>
+        <p>vLLM-Omni 的技术分析给出的 Preview 推理路径是：文本（以及可选首帧图像）先经过 <strong>Qwen3.5-27B</strong> 文本编码器 / Wan2.2 VAE 编码器；随后视频、音频、文本 token 按统一序列进入 <strong>单流 DiT</strong>，一次生成 10 秒带同步音频的视频；输出阶段视频走 TurboVAE，音频走单独的音频解码器。<a class="cite" href="#ref-vllm">[2]</a></p>
+        <p>540p 预览阶段默认约 <strong>100 步</strong>、每步两路 CFG，且没有做步数蒸馏。1080p 不是简单把 DiT 调大：Preview 先生成低分辨率 latent，再上采样、重新加噪，交给一个约 <strong>6.7B 的独立 dense refiner</strong> 做 5 步引导精修，最后才解码。这个 refiner 的注意力是 <strong>block-window attention</strong>，我们在第 07 章会再遇到它。</p>
+        <div class="facts">
+          <div class="fact"><b>114B / 6B</b><span>Preview 总参数 / 约每 token 激活参数</span></div>
+          <div class="fact"><b>40 层</b><span>主 DiT；两端 4 层 dense，中间 36 层是 MoE</span></div>
+          <div class="fact"><b>100 步</b><span>Preview 去噪步数，非蒸馏；每步两路 CFG</span></div>
+        </div>
+        <p class="small mb-0">这些数字来自 2026 年公开技术分析，随模型版本、推理框架和采样配置会变化；本站把它们当作理解架构的例子，不当作普适性能结论。</p>
+      </div>
+      <div class="callout warm">
+        <span class="callout-label">为什么“文生视频”比“文生图”更难</span>
+        <p>视频多了一个时间维：不仅要让每一帧清晰，还要让相邻帧在运动、身份、镜头和声音上连贯。这既增加了 token 数，也增加了条件关系。统一序列联合建模、时空 latent、MoE 与分布式并行，都是围绕这个复杂度展开的。</p>
+      </div>
+    </section>
